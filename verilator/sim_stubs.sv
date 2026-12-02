@@ -44,7 +44,7 @@ module hps_io #(parameter CONF_STR = "", parameter VDNUM = 1)
 	output             ioctl_download,
 	output      [15:0] ioctl_index,
 	output             ioctl_wr,
-	output      [15:0] ioctl_addr,
+	output      [26:0] ioctl_addr,
 	output      [15:0] ioctl_dout,
 	input              ioctl_wait
 );
@@ -102,4 +102,21 @@ t80sv #(.MODE(Mode), .T2WRITE(T2Write), .IOWAIT(IOWait), .BUS(0)) u (
 	.rfsh_n(RFSH_n), .halt_n(HALT_n), .busak_n(BUSAK_n), .inte(), .stop(), .reg_o(REG), .sod(), .doe(), .bus_oe(),
 	.dbin(), .sync(), .vait(), .hlda()
 );
+endmodule
+
+// the line-in ADC: no signal
+module ltc2308_tape #(parameter HIST_LOW = 16, HIST_HIGH = 64, ADC_RATE = 48000, CLK_RATE = 50000000, NUM_CH = 1)
+(
+	input         reset,
+	input         clk,
+	inout  [3:0]  ADC_BUS,
+	output        dout,
+	output        active,
+	output        adc_sync,
+	output [(NUM_CH*12)-1:0] adc_data
+);
+assign dout = 1'b1;
+assign active = 1'b0;
+assign adc_sync = 1'b0;
+assign adc_data = 0;
 endmodule

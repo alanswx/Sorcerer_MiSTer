@@ -34,9 +34,13 @@ module sorcerer #(
 	input         CASS_IN,
 	output        CASS_OUT,
 	output        CASS_CTRL,
+	output  [1:0] MOTOR,          // cassette motor relays 1 and 2 (port FE bits 4, 5)
+	output        BAUD1200,       // port FE bit 6: cassette at 1200 baud
 	input         PAL,
 	input         ALTTIMINGS,
-	input         TURBO,
+	input         TURBO,          // CPU, UART and cassette separator 3x (6.3 MHz CPU)
+	output reg    CPU_TICK = 0,   // toggles once per CPU clock enable
+	output reg    UART16_TICK = 0,// toggles once per UART receive enable (16 x the bit rate)
 
 	input         KEY_STROBE,
 	input         KEY_PRESSED,
@@ -68,9 +72,8 @@ module sorcerer #(
 	output        DL_CLEAR_BUSY,
 	output        DISKBOOT_READY,
 	input         UNL_PAC,
-	input         EXT_UART_RX_ACTIVE,
-	input         EXT_UART_RX_BIT,
-	input         EXT_UART_HIGH_BAUD,
+	input         TAPE_RX_ACTIVE, // a .TAPE file feeds the UART receive line instead of the separator
+	input         TAPE_RX_BIT,
 
 	input   [3:0] DISK_MOUNTED,
 	input         DISK_READONLY,
@@ -96,6 +99,8 @@ module sorcerer #(
 
 // clock enables
 reg cen6 = 0, cen2 = 0, cen4 = 0;
+wire cpu_cen = TURBO ? cen6 : cen2;   // 2.106 MHz, or 6.3 MHz (3x) while a tape plays in turbo
+always @(posedge CLK12) if (cpu_cen) CPU_TICK <= ~CPU_TICK;
 reg   [2:0] cnt = 0;
 always @(posedge CLK12) begin
 	cen6 <= ~cen6;
@@ -164,10 +169,6 @@ wire  [7:0] uart_dout;
 wire  [7:0] uart_status;
 wire        uart_data_sel;
 wire        uart_ctrl_sel;
-reg [15:0] tape_emu_addr = 0;
-reg [15:0] tape_emu_end = 0;
-reg        tape_emu_ready = 0;
-reg  [7:0] tape_emu_dout = 0;
 
 assign      HSYNC = ~(~hcnt[8] | ~hcnt[5] | hcnt[6]);
 assign      VSYNC = vsync;
@@ -249,7 +250,7 @@ assign VIDEO = char_shift[7]; // 8d
 T80s T80 (
 	.RESET_n(~RESET),
 	.CLK(CLK12),
-	.CEN(TURBO ? cen4 : cen2),
+	.CEN(cpu_cen),
 	.WAIT_n(~(DL_WAIT | DISK_WAIT)),
 	.INT_n(int_n),
 	.NMI_n(nmi_n),
@@ -452,11 +453,22 @@ wire  [7:0] io_in_raw =
             // tape loop (E2DA) calls E1A2, which spins while bit 5 is low, before every UART
             // poll; with the old active-high polarity it polled only during vblank, about once
             // a frame, and 1200 baud tapes overran the UART.
-            cpu_addr[1:0] == 2'b10 ? {2'b11, ~vcnt[8], kbd_in} :
-            uart_data_sel ? (tape_emu_ready ? tape_emu_dout : uart_dout) :
-            uart_ctrl_sel ? (tape_emu_ready ? 8'h02 : uart_status) :
+            cpu_addr[1:0] == 2'b10 ? {2'b11, fe_nvblank, kbd_in} :
+            uart_data_sel ? uart_dout :
+            uart_ctrl_sel ? uart_status :
             8'hff;
 wire  [7:0] io_in = (~rd_n === 1'b1) ? io_in_raw : 8'hff;
+
+// Turbo: the monitor's tape loop waits for the end of vblank (E1A2) before every UART poll, so
+// with the tape and UART 3x faster the real 4.6 ms vblank would overrun the UART. While TURBO is
+// on, FE bit 5 comes from a frame counted in CPU clock enables instead, with the real frame's
+// proportions, so it speeds up with everything else the loader times with (tape-standard.md
+// rule 7). PAL: 312 lines, 72 blanked, 42127 CPU cycles a frame; NTSC: 262 / 22 / 35106.
+reg  [15:0] vfr = 0;
+wire [15:0] vfr_len = PAL ? 16'd42127 : 16'd35106;
+wire [15:0] vfr_vb  = PAL ? 16'd9722  : 16'd2948;
+always @(posedge CLK12) if (cpu_cen) vfr <= (vfr >= vfr_len - 1'd1) ? 16'd0 : vfr + 1'd1;
+wire        fe_nvblank = TURBO ? (vfr >= vfr_vb) : ~vcnt[8];
 wire  [3:0] micro_next_sector = micro_sector + 4'd3 + {3'b000, micro_inv};
 wire  [3:0] micro_raw_sector = micro_next_sector;
 wire        micro_status_read = microsel & ~rd_n & (cpu_addr[1:0] == 2'b00);
@@ -916,14 +928,6 @@ assign      cpu_din = pcgsel ? charram_q :
                       (~cs4 & ~db1e) ? charram_q :
                       (ioen | fdc_sel | fdc_ctrl_sel) ? io_in : 8'hff;
 
-wire        tape_dl = 1'b0;
-reg   [7:0] tape_wr = 0;
-always @(posedge DL_CLK) begin
-	if (RESET) tape_wr <= 0;
-	else if (DL_WE) tape_wr <= 8'hFF;
-	else tape_wr <= {1'b0, tape_wr[7:1]};
-end
-
 reg  [15:0] quick_exec = 0;
 reg  [15:0] quick_pc = 0;
 reg  [15:0] quick_end = 0;
@@ -1135,21 +1139,18 @@ end
 
 wire        quick_ram_wr = quick_mem_active & (|quick_wr) & (quick_addr < RAM_TOP_EXCLUSIVE);
 
-assign      RAM_ADDR = quick_mem_active ? {1'b0, quick_addr} :
-                       tape_dl ? {1'b1, DL_ADDR[15:0]} :
-                       rfsh_n ? {1'b0, cpu_addr[15:0]} : {1'b1, tape_emu_addr};
-assign      RAM_RD = (quick_mem_active | tape_dl) ? 1'b0 : !rfsh_n | (ramen & ~rd_n);
-assign      RAM_WR = quick_mem_active ? quick_ram_wr : tape_dl ? |tape_wr : ramen & ~wr_n;
-assign      RAM_DIN = quick_mem_active ? quick_data : tape_dl ? DL_DATA : fdc_ini_writeback ? fdc_ini_data : cpu_dout;
+assign      RAM_ADDR = quick_mem_active ? {1'b0, quick_addr} : {1'b0, cpu_addr[15:0]};
+assign      RAM_RD = quick_mem_active ? 1'b0 : (ramen & ~rd_n);
+assign      RAM_WR = quick_mem_active ? quick_ram_wr : ramen & ~wr_n;
+assign      RAM_DIN = quick_mem_active ? quick_data : fdc_ini_writeback ? fdc_ini_data : cpu_dout;
 
 assign      kbd_in = key_matrix[kbd_out];
 assign      uart_data_sel = ioen & cpu_addr[1:0] == 2'b00;
 assign      uart_ctrl_sel = ioen & cpu_addr[1:0] == 2'b01;
 reg         cen_4800 = 0, cen_19200 = 0, cen_38400 = 0;
 reg         uart_rx_cen = 0, uart_tx_cen = 0;
-reg         ext_uart_active_meta = 0, ext_uart_active_sync = 0;
-reg         ext_uart_bit_meta = 0, ext_uart_bit_sync = 0;
-reg         ext_uart_baud_meta = 0, ext_uart_baud_sync = 0;
+reg         tape_rx_active_meta = 0, tape_rx_active_sync = 0;
+reg         tape_rx_bit_meta = 1, tape_rx_bit_sync = 1;
 
 reg   [5:0] div55_cnt = 0;
 reg   [2:0] div8_cnt = 0;
@@ -1162,7 +1163,7 @@ always @(posedge CLK12) begin
 		cen_4800 <= 0;
 	end else begin
 		cen_38400 <= 0;
-		if (cen2) begin
+		if (cpu_cen) begin   // CPU clock / 55, as the UART clock follows the CPU clock
 			div55_cnt <= div55_cnt + 1'd1;
 			if (div55_cnt == 54) begin
 				div55_cnt <= 0;
@@ -1178,25 +1179,15 @@ always @(posedge CLK12) begin
 end
 
 always @(posedge CLK12) begin
-	if (RESET) begin
-		ext_uart_active_meta <= 0;
-		ext_uart_active_sync <= 0;
-		ext_uart_bit_meta <= 0;
-		ext_uart_bit_sync <= 0;
-		ext_uart_baud_meta <= 0;
-		ext_uart_baud_sync <= 0;
-	end else begin
-		ext_uart_active_meta <= EXT_UART_RX_ACTIVE;
-		ext_uart_active_sync <= ext_uart_active_meta;
-		ext_uart_bit_meta <= EXT_UART_RX_BIT;
-		ext_uart_bit_sync <= ext_uart_bit_meta;
-		ext_uart_baud_meta <= EXT_UART_HIGH_BAUD;
-		ext_uart_baud_sync <= ext_uart_baud_meta;
-	end
+	tape_rx_active_meta <= TAPE_RX_ACTIVE;
+	tape_rx_active_sync <= tape_rx_active_meta;
+	tape_rx_bit_meta <= TAPE_RX_BIT;
+	tape_rx_bit_sync <= tape_rx_bit_meta;
+	if (uart_rx_cen) UART16_TICK <= ~UART16_TICK;
 end
 
 always @(*) begin
-	case (ext_uart_active_sync ? {1'b0, ext_uart_baud_sync} : {rs232_sel, baud_sel})
+	case ({rs232_sel, baud_sel})
 		3: uart_rx_cen = cen_19200;
 		2: uart_rx_cen = cen_4800;
 		1: uart_rx_cen = cen_19200; // casette read clock (1200 baud) - emulate PLL? - UART syncs to byte start anyway
@@ -1263,7 +1254,7 @@ gen_uart_ay_31015 uart (
 	.nb(cpu_dout[1:0]),  // word length
 	.eps(cpu_dout[3]), // even parity select
 	// uart pins
-	.rx(rs232_sel ? UART_RX : (ext_uart_active_sync ? ext_uart_bit_sync : decoder[2])),
+	.rx(rs232_sel ? UART_RX : (tape_rx_active_sync ? tape_rx_bit_sync : decoder[2])),
 	.tx(UART_TX)
 );
 
@@ -1279,6 +1270,8 @@ always @(posedge CLK12) begin
 end
 
 assign CASS_CTRL = motor_ctrl[0];
+assign MOTOR = motor_ctrl;
+assign BAUD1200 = baud_sel;
 assign UPCASE = ~key_matrix[0][3];
 
 always @(posedge CLK12) begin : KEYBOARD
@@ -1388,36 +1381,6 @@ always @(posedge CLK12) begin : KEYBOARD
 
 end
 
-// Tape emulation
-always @(posedge DL_CLK) begin : tape_emu
-	reg rfshb_d;
-	reg data_sel_d;
-
-	if (RESET) begin
-		rfshb_d <= 0;
-		data_sel_d <= 0;
-		tape_emu_addr <= 0;
-		tape_emu_end <= 0;
-		tape_emu_ready <= 0;
-		tape_emu_dout <= 0;
-	end else begin
-		if (tape_dl) begin
-			tape_emu_addr <= 0;
-			if (DL_WE) begin
-				tape_emu_end <= DL_ADDR[15:0];
-				tape_emu_ready <= 1;
-			end
-		end
-		rfshb_d <= rfsh_n;
-		if (~rfshb_d & rfsh_n) tape_emu_dout <= RAM_DOUT;
-		data_sel_d <= uart_data_sel & ~rd_n;
-		if (data_sel_d & ~(uart_data_sel & ~rd_n) & tape_emu_ready) begin
-			tape_emu_addr <= tape_emu_addr + 1'd1;
-			if (tape_emu_addr == tape_emu_end) tape_emu_ready <= 0;
-		end
-	end
-end
-
-assign LED = DL | tape_emu_ready | quick_ready | diskboot_loaded | |DISK_MOUNTED | fdc_busy | fdc_drq;
+assign LED = DL | quick_ready | diskboot_loaded | |DISK_MOUNTED | fdc_busy | fdc_drq;
 
 endmodule

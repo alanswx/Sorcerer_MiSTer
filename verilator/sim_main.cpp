@@ -11,10 +11,12 @@
 //   type:TEXT          type TEXT on the keyboard (\n Return, \e Esc, \s Stop (Del))
 //   shot:FILE.png      save the current frame
 //   text:FILE          write the screen as text (64x30)
-//   bin:FILE           OSD Load BIN (index 1)      wav:FILE  OSD Load WAV (index 2)
+//   bin:FILE           OSD Load BIN (index 1)      tape:FILE OSD Tape (.tape or .wav, index 2)
 //   pac:FILE           OSD Load PAC (index 3)      mon:FILE  OSD Load Monitor (index 5)
 //   diskboot:FILE      OSD Load DiskBoot (index 4) disk:N:FILE mount FILE as drive N (0-3)
 //   play:FILE.wav      play a WAV into the cassette input (UART_RXD) in real time; playend waits for its end
+//   goif:ADDR          if the monitor prompt is the last thing on the screen, type GO ADDR
+//   tapeend            run until the deck has played and stopped; speed:normal|3x; rewind
 //   reset              OSD Reset
 //   pc                 print the CPU PC
 //   peek:ADDR:LEN      hex dump main RAM
@@ -305,12 +307,31 @@ static void io_trace() {   // one line per I/O cycle (IORQ low with RD or WR, no
 }
 
 static FILE* cass_log = nullptr; static int cass_prev = -1;
+// DDR3: 64-bit words, reads answered after a few cycles
+static std::vector<uint64_t> ddr(1 << 22);   // 32 MB
+static int ddr_rd_wait = 0; static uint32_t ddr_rd_addr = 0;
+static void ddr_cycle() {
+  top->ddram_dout_ready = 0;
+  if (ddr_rd_wait && --ddr_rd_wait == 0) { top->ddram_dout = ddr[ddr_rd_addr & (ddr.size() - 1)]; top->ddram_dout_ready = 1; }
+  if (top->ddram_we) {
+    uint64_t& w = ddr[top->ddram_addr & (ddr.size() - 1)];
+    for (int b = 0; b < 8; b++) if ((top->ddram_be >> b) & 1) w = (w & ~(0xFFull << (8 * b))) | (top->ddram_din & (0xFFull << (8 * b)));
+  }
+  if (top->ddram_rd) { ddr_rd_addr = top->ddram_addr; ddr_rd_wait = 12; }
+}
+
 static void tick() {
+  ddr_cycle();
   static int full_prev = 0;
-  if (cass_log && playing && top->uart_full && !full_prev)
-    fprintf(cass_log, "%.6f RX %02X fe=%d\n", (cycles - play_start) / CLK_HZ, top->uart_data, top->uart_fe);
-  if (cass_log && playing && !top->uart_full && full_prev)
-    fprintf(cass_log, "%.6f READ\n", (cycles - play_start) / CLK_HZ);
+  static uint32_t fpos_prev = 0;
+  if (cass_log && top->uart_full && !full_prev)
+    fprintf(cass_log, "%.6f RX %02X fe=%d pos %u motor %d\n", cycles / CLK_HZ, top->uart_data, top->uart_fe, top->file_pos, top->motor);
+  if (cass_log && !top->uart_full && full_prev)
+    fprintf(cass_log, "%.6f READ\n", cycles / CLK_HZ);
+  if (cass_log && top->file_pos != fpos_prev) {
+    if (top->uart_full) fprintf(cass_log, "%.6f SENT pos %u while full (overrun?)\n", cycles / CLK_HZ, top->file_pos);
+    fpos_prev = top->file_pos;
+  }
   full_prev = top->uart_full;
   if (cass_log && playing) {
     int c = top->cass_bit;
@@ -336,8 +357,10 @@ static void tick() {
   }
 }
 
+static int turbo_frames = 0;
 static void run_frame() {
   int f = frame;
+  if (top->turbo) turbo_frames++;
   key_frame();
   uint64_t guard = cycles + 4000000;
   while (frame == f && cycles < guard) tick();
@@ -426,8 +449,8 @@ int main(int argc, char** argv) {
     else if (act == "text") {
       FILE* f = fopen(arg.c_str(), "w"); std::string s = screen_text(); fwrite(s.data(), 1, s.size(), f); fclose(f);
     } else if (act == "screen") printf("%s", screen_text().c_str());
-    else if (act == "bin" || act == "wav" || act == "pac" || act == "mon" || act == "diskboot") {
-      int idx = act == "bin" ? 1 : act == "wav" ? 2 : act == "pac" ? 3 : act == "diskboot" ? 4 : 5;
+    else if (act == "bin" || act == "tape" || act == "pac" || act == "mon" || act == "diskboot") {
+      int idx = act == "bin" ? 1 : act == "tape" ? 2 : act == "pac" ? 3 : act == "diskboot" ? 4 : 5;
       dlq.push_back({idx, read_file(arg)});
       while (!dlq.empty()) run_frame();
     } else if (act == "play") {
@@ -438,6 +461,27 @@ int main(int argc, char** argv) {
       trace_io = arg != "off";
     } else if (act == "playend") {
       while (playing) run_frame();
+    } else if (act == "tapeend") {      // the deck has stopped after playing (motor off, or end of tape)
+      bool seen = false; int idle = 0;
+      while (frame - start < timeout) {
+        run_frame();
+        if (top->tape_moving) { seen = true; idle = 0; } else if (seen && ++idle > 25) break;
+      }
+      if (frame - start >= timeout) { printf("TIMEOUT tapeend\n%s", screen_text().c_str()); rc = 2; break; }
+      printf("[%6d] tape stopped\n", frame);
+    } else if (act == "goif") {         // at the monitor prompt after a load: GO ADDR
+      std::string t = screen_text();
+      size_t p = t.rfind(">_");
+      if (p != std::string::npos && t.find_first_not_of(" \n", p + 2) == std::string::npos) {
+        queue_text("GO " + arg + "\n"); while (!keyq.empty() || key_wait) run_frame();
+      }
+    } else if (act == "tapestat") {
+      printf("tape size %u wav %d valid %d deck %d motor %d moving %d turbo %d file_pos %u wav_pos %u\n", top->tape_size, top->is_wav, top->wav_valid,
+             top->deck_play, top->motor, top->tape_moving, top->turbo, top->file_pos, top->wav_pos);
+    } else if (act == "speed") {        // tape speed: 3x (default) or normal
+      if (arg == "normal") top->status |= 1u << 9; else top->status &= ~(1u << 9);
+    } else if (act == "rewind") {
+      top->status |= 1u << 10; for (int i = 0; i < 100; i++) tick(); top->status &= ~(1u << 10);
     } else if (act == "disk") {
       int n = atoi(arg.c_str()); std::string p = arg.substr(arg.find(':') + 1);
       disk[n] = read_file(p); disk_path[n] = p;
@@ -457,6 +501,7 @@ int main(int argc, char** argv) {
 
   if (wavf) { fseek(wavf, 0, SEEK_SET); wav_hdr(wavf, wav_n); fclose(wavf); }
   printf("frames %d, %.2f s emulated\n", frame, cycles / CLK_HZ);
+  printf("tape: turbo frames %d\n", turbo_frames);
   top->final(); delete top;
   return rc;
 }

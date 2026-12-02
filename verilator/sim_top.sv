@@ -23,9 +23,20 @@ module sim_top
 	input             ioctl_download,
 	input       [7:0] ioctl_index,
 	input             ioctl_wr,
-	input      [15:0] ioctl_addr,
+	input      [26:0] ioctl_addr,
 	input       [7:0] ioctl_dout,
 	output            ioctl_wait,
+
+	// DDR3 (sim_main.cpp models it)
+	input             ddram_busy,
+	output      [7:0] ddram_burstcnt,
+	output     [28:0] ddram_addr,
+	input      [63:0] ddram_dout,
+	input             ddram_dout_ready,
+	output            ddram_rd,
+	output     [63:0] ddram_din,
+	output      [7:0] ddram_be,
+	output            ddram_we,
 
 	input             uart_rxd,
 	output            uart_txd,
@@ -57,7 +68,16 @@ module sim_top
 	output            uart_rx_line,
 	output            uart_full,
 	output      [7:0] uart_data,
-	output            uart_fe
+	output            uart_fe,
+	output      [1:0] motor,
+	output            turbo,
+	output            tape_moving,
+	output     [27:0] tape_size,
+	output            deck_play,
+	output     [24:0] file_pos,
+	output     [24:0] wav_pos,
+	output            is_wav,
+	output            wav_valid
 );
 
 wire [48:0] hps_bus;
@@ -104,15 +124,15 @@ emu emu
 	.SD_CS(),
 	.SD_CD(1'b0),
 	.DDRAM_CLK(),
-	.DDRAM_BUSY(1'b0),
-	.DDRAM_BURSTCNT(),
-	.DDRAM_ADDR(),
-	.DDRAM_DOUT(64'd0),
-	.DDRAM_DOUT_READY(1'b0),
-	.DDRAM_RD(),
-	.DDRAM_DIN(),
-	.DDRAM_BE(),
-	.DDRAM_WE(),
+	.DDRAM_BUSY(ddram_busy),
+	.DDRAM_BURSTCNT(ddram_burstcnt),
+	.DDRAM_ADDR(ddram_addr),
+	.DDRAM_DOUT(ddram_dout),
+	.DDRAM_DOUT_READY(ddram_dout_ready),
+	.DDRAM_RD(ddram_rd),
+	.DDRAM_DIN(ddram_din),
+	.DDRAM_BE(ddram_be),
+	.DDRAM_WE(ddram_we),
 	.SDRAM_CLK(),
 	.SDRAM_CKE(),
 	.SDRAM_A(),
@@ -159,5 +179,14 @@ assign uart_rx_line = emu.sorcerer.uart.rx;
 assign uart_full = emu.sorcerer.uart.gen_uart_rx.full;
 assign uart_data = emu.sorcerer.uart.gen_uart_rx.rx_data;
 assign uart_fe = emu.sorcerer.uart.gen_uart_rx.fe;
+assign motor = emu.motor;
+assign turbo = emu.turbo;
+assign tape_moving = emu.tape_moving;
+assign tape_size = emu.tape_size;
+assign deck_play = emu.deck_play;
+assign file_pos = emu.file_pos;
+assign wav_pos = emu.wav_pos;
+assign is_wav = emu.is_wav;
+assign wav_valid = emu.wav_valid;
 
 endmodule

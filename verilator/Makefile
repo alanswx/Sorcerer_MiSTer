@@ -13,7 +13,7 @@ MDIR = obj_dir
 EMU  = ../Sorcerer.sv
 endif
 EXE  = $(MDIR)/V$(TOP)
-V_SRC = sim_top.sv sim_stubs.sv $(EMU) ../rtl/sorcerer.v ../rtl/gen_uart.v ../rtl/dpram.sv t80sv/t80sv_all.sv
+V_SRC = sim_top.sv sim_stubs.sv $(EMU) ../rtl/sorcerer.v ../rtl/gen_uart.v ../rtl/dpram.sv ../rtl/tape_ddr_buf.sv ../rtl/sorc_wav.sv ../rtl/sorc_tapefile.sv ../rtl/sorc_tape_overlay.sv t80sv/t80sv_all.sv
 
 V_FLAGS = +incdir+. +incdir+../rtl --cc --exe --build -j 0 --Mdir $(MDIR) --top-module $(TOP) --no-timing \
 	-Wno-fatal -Wno-lint -Wno-style -Wno-MULTIDRIVEN \
@@ -27,8 +27,7 @@ $(EXE): $(V_SRC) sim_main.cpp build_id.v Makefile
 
 obj_nowav/Sorcerer_nowav.sv: ../Sorcerer.sv
 	mkdir -p obj_nowav
-	awk '/^module wav_uart_loader/{exit} {print}' $< > $@
-	printf 'module wav_uart_loader(input CLK, RESET, DL, DL_WE, input [7:0] DL_DATA,\n  output RX_ACTIVE, RX_BIT, HIGH_BAUD, ACTIVE, ERROR);\nassign {RX_ACTIVE,RX_BIT,HIGH_BAUD,ACTIVE,ERROR} = 5\x27b01000;\nendmodule\n' >> $@
+	cp $< $@
 
 build_id.v:
 	echo '`define BUILD_DATE "sim"' > $@
