@@ -397,7 +397,9 @@ always @(posedge clk_sys) begin
 
     if (ioctl_downlD & ~ioctl_download) begin
         rom_loaded <= 1;
-        if (ioctl_index == IOCTL_PAC || ioctl_index == IOCTL_MONITOR) pac_reset_cnt <= 4'hF;
+        // A new PAC, monitor or DiskBoot ROM changes the memory map under the running
+        // program (DiskBoot maps BC00-BFFF over the stack the monitor put at BD90), so reset.
+        if (ioctl_index == IOCTL_PAC || ioctl_index == IOCTL_MONITOR || ioctl_index == IOCTL_DISKBOOT) pac_reset_cnt <= 4'hF;
     end else if (pac_reset_cnt) begin
         pac_reset_cnt <= pac_reset_cnt - 1'd1;
     end

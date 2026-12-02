@@ -43,3 +43,8 @@ sim/transcript
 sim/disk_image.mem
 sim/diskboot_replay.mem
 sim/diskboot_replay_count.svh
+verilator/obj_dir/
+verilator/obj_nowav/
+verilator/roms/
+verilator/out/
+__pycache__/

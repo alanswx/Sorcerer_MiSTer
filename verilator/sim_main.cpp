@@ -1,0 +1,429 @@
+// Headless Verilator simulator for the Exidy Sorcerer MiSTer core (the whole emu in Sorcerer.sv).
+// clk_sys runs at the hardware rate (50.549 MHz); the core's own PLL stub divides it to clk12.
+//
+//   ./obj_dir/Vsim_top --do 'wait:>' --do 'shot:mon.png'
+//   ./obj_dir/Vsim_top --pac basic.bin --do 'wait:READY' --do 'type:PRINT 2+2\n' --do 'wait: 4' --do 'text:out.txt'
+//
+// Actions (--do, run in order; each waits for the previous one):
+//   wait:TEXT          wait until TEXT appears on the screen (screen RAM F080-F7FF)
+//   gone:TEXT          wait until TEXT is no longer on the screen
+//   frames:N           run N frames
+//   type:TEXT          type TEXT on the keyboard (\n Return, \e Esc, \s Stop (Del))
+//   shot:FILE.png      save the current frame
+//   text:FILE          write the screen as text (64x30)
+//   bin:FILE           OSD Load BIN (index 1)      wav:FILE  OSD Load WAV (index 2)
+//   pac:FILE           OSD Load PAC (index 3)      mon:FILE  OSD Load Monitor (index 5)
+//   diskboot:FILE      OSD Load DiskBoot (index 4) disk:N:FILE mount FILE as drive N (0-3)
+//   play:FILE.wav      play a WAV into the cassette input (UART_RXD) in real time; playend waits for its end
+//   reset              OSD Reset
+//   pc                 print the CPU PC
+//   peek:ADDR:LEN      hex dump main RAM
+// The run fails (exit 2) when an action times out (--timeout frames per action, default 600).
+#include "Vsim_top.h"
+#include "verilated.h"
+#include <zlib.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <string>
+#include <vector>
+
+static Vsim_top* top;
+static uint64_t cycles = 0;
+static const double CLK_HZ = 50549450.0;
+
+// ---------------------------------------------------------------- files
+static std::vector<uint8_t> read_file(const std::string& p) {
+  std::vector<uint8_t> d; FILE* f = fopen(p.c_str(), "rb");
+  if (!f) { fprintf(stderr, "cannot open %s\n", p.c_str()); exit(1); }
+  fseek(f, 0, SEEK_END); d.resize(ftell(f)); fseek(f, 0, SEEK_SET);
+  if (fread(d.data(), 1, d.size(), f) != d.size()) { fprintf(stderr, "short read %s\n", p.c_str()); exit(1); }
+  fclose(f); return d;
+}
+
+// ---------------------------------------------------------------- PNG
+static void put32(std::vector<uint8_t>& v, uint32_t x) {
+  v.push_back(x >> 24); v.push_back(x >> 16); v.push_back(x >> 8); v.push_back(x);
+}
+static void chunk(FILE* f, const char* type, const std::vector<uint8_t>& data) {
+  std::vector<uint8_t> b; put32(b, data.size());
+  b.insert(b.end(), type, type + 4); b.insert(b.end(), data.begin(), data.end());
+  uint32_t crc = crc32(0, b.data() + 4, b.size() - 4);
+  put32(b, crc); fwrite(b.data(), 1, b.size(), f);
+}
+static bool write_png(const std::string& path, int w, int h, const std::vector<uint8_t>& g) {
+  FILE* f = fopen(path.c_str(), "wb"); if (!f) return false;
+  static const uint8_t sig[8] = {137, 80, 78, 71, 13, 10, 26, 10}; fwrite(sig, 1, 8, f);
+  std::vector<uint8_t> ihdr; put32(ihdr, w); put32(ihdr, h);
+  ihdr.push_back(8); ihdr.push_back(0); ihdr.push_back(0); ihdr.push_back(0); ihdr.push_back(0);
+  chunk(f, "IHDR", ihdr);
+  std::vector<uint8_t> raw; raw.reserve((w + 1) * h);
+  for (int y = 0; y < h; y++) { raw.push_back(0); raw.insert(raw.end(), &g[y * w], &g[y * w] + w); }
+  uLongf zl = compressBound(raw.size()); std::vector<uint8_t> z(zl);
+  compress2(z.data(), &zl, raw.data(), raw.size(), 6); z.resize(zl);
+  chunk(f, "IDAT", z); chunk(f, "IEND", {}); fclose(f); return true;
+}
+
+// ---------------------------------------------------------------- video (one pixel per clk12 while DE)
+static const int FB_W = 640, FB_H = 320;
+static std::vector<uint8_t> fb(FB_W * FB_H), last_fb(FB_W * FB_H);
+static int vx = 0, vy = 0, frame = 0, last_w = 0, last_h = 0, cur_w = 0;
+static bool prev_de = false, prev_vs = false;
+
+static void video_pixel() {
+  bool de = top->vga_de;
+  if (de) {
+    if (vx < FB_W && vy < FB_H) fb[vy * FB_W + vx] = top->vga_r;
+    vx++;
+  } else if (prev_de) {               // end of an active line
+    if (vx > cur_w) cur_w = vx;
+    vy++; vx = 0;
+  }
+  prev_de = de;
+  if (top->vga_vs && !prev_vs) {      // new frame
+    if (vy > 0) {
+      last_w = std::min(cur_w, FB_W); last_h = std::min(vy, FB_H);
+      last_fb = fb;
+    }
+    std::fill(fb.begin(), fb.end(), 0);
+    vx = vy = cur_w = 0; frame++;
+  }
+  prev_vs = top->vga_vs;
+}
+
+static void save_shot(const std::string& p) {
+  if (!last_w || !last_h) { fprintf(stderr, "no frame yet\n"); return; }
+  std::vector<uint8_t> g(last_w * last_h);
+  for (int y = 0; y < last_h; y++) memcpy(&g[y * last_w], &last_fb[y * FB_W], last_w);
+  write_png(p, last_w, last_h, g);
+  printf("[%6d] shot %s (%dx%d)\n", frame, p.c_str(), last_w, last_h);
+}
+
+// ---------------------------------------------------------------- audio (AUDIO_L at 48 kHz)
+static FILE* wavf = nullptr; static uint32_t wav_n = 0; static double audio_acc = 0;
+static void wav_hdr(FILE* f, uint32_t n) {
+  auto w32 = [&](uint32_t x) { fwrite(&x, 4, 1, f); }; auto w16 = [&](uint16_t x) { fwrite(&x, 2, 1, f); };
+  fwrite("RIFF", 1, 4, f); w32(36 + n * 2); fwrite("WAVEfmt ", 1, 8, f); w32(16); w16(1); w16(1);
+  w32(48000); w32(96000); w16(2); w16(16); fwrite("data", 1, 4, f); w32(n * 2);
+}
+
+// ---------------------------------------------------------------- screen text
+static std::string screen_text() {   // 30 lines of 64, F080-F7FF
+  std::string s;
+  for (int r = 0; r < 30; r++) {
+    for (int c = 0; c < 64; c++) {
+      top->vram_raddr = 0x080 + r * 64 + c; top->eval();
+      uint8_t ch = top->vram_rdata;
+      s += (ch >= 0x20 && ch < 0x7F) ? (char)ch : (ch >= 0x80 ? '#' : '.');
+    }
+    while (!s.empty() && s.back() == ' ') s.pop_back();
+    s += '\n';
+  }
+  return s;
+}
+
+// ---------------------------------------------------------------- keyboard (PS/2 set 2, rtl/sorcerer.v matrix)
+static void tick();
+struct Key { uint8_t code; bool ext, press; int gap; };
+static std::deque<Key> keyq;
+static int key_wait = 0, ps2_toggle = 0;
+
+static bool char_code(char c, uint8_t& code, bool& shift, bool& ext) {
+  static const uint8_t lc[26] = {0x1C,0x32,0x21,0x23,0x24,0x2B,0x34,0x33,0x43,0x3B,0x42,0x4B,0x3A,
+                                 0x31,0x44,0x4D,0x15,0x2D,0x1B,0x2C,0x3C,0x2A,0x1D,0x22,0x35,0x1A};
+  static const uint8_t dc[10] = {0x45,0x16,0x1E,0x26,0x25,0x2E,0x36,0x3D,0x3E,0x46};
+  shift = ext = false;
+  if (c >= 'A' && c <= 'Z') { code = lc[c - 'A']; shift = true; return true; }
+  if (c >= 'a' && c <= 'z') { code = lc[c - 'a']; return true; }
+  if (c >= '0' && c <= '9') { code = dc[c - '0']; return true; }
+  // Sorcerer shifted digits (MAME sorcerer.cpp): 1! 2" 3# 4$ 5% 6& 7' 8( 9)
+  const char* sh = "!\"#$%&'()";
+  if (const char* p = strchr(sh, c)) { if (c) { code = dc[p - sh + 1]; shift = true; return true; } }
+  switch (c) {
+    case ' ':  code = 0x29; return true;
+    case '\n': code = 0x5A; return true;
+    case ',':  code = 0x41; return true;  case '<': code = 0x41; shift = true; return true;
+    case '.':  code = 0x49; return true;  case '>': code = 0x49; shift = true; return true;
+    case '/':  code = 0x4A; return true;  case '?': code = 0x4A; shift = true; return true;
+    case ';':  code = 0x4C; return true;  case '+': code = 0x4C; shift = true; return true;
+    case ':':  code = 0x0E; return true;  case '*': code = 0x0E; shift = true; return true;  // core: ` = :*
+    case '@':  code = 0x52; return true;  case '`': code = 0x52; shift = true; return true;  // core: ' = @`
+    case '[':  code = 0x54; return true;  case '{': code = 0x54; shift = true; return true;
+    case ']':  code = 0x5B; return true;  case '}': code = 0x5B; shift = true; return true;
+    case '\\': code = 0x5D; return true;  case '|': code = 0x5D; shift = true; return true;
+    case '-':  code = 0x4E; return true;  case '=': code = 0x4E; shift = true; return true;
+    case '^':  code = 0x55; return true;  case '~': code = 0x55; shift = true; return true;
+    case '_':  code = 0x66; return true;
+  }
+  return false;
+}
+
+static const int KEY_HOLD = 3, KEY_GAP = 3;   // frames
+static void queue_text(const std::string& t) {
+  for (size_t i = 0; i < t.size(); i++) {
+    char c = t[i];
+    uint8_t code; bool shift, ext;
+    if (c == '\\' && i + 1 < t.size()) {
+      char e = t[++i];
+      if (e == 'n') c = '\n';
+      else if (e == 'e') { keyq.push_back({0x76, false, true, KEY_HOLD}); keyq.push_back({0x76, false, false, KEY_GAP}); continue; }
+      else if (e == 's') { keyq.push_back({0x71, true, true, KEY_HOLD}); keyq.push_back({0x71, true, false, KEY_GAP}); continue; }
+      else c = e;
+    }
+    if (!char_code(c, code, shift, ext)) { fprintf(stderr, "cannot type '%c'\n", c); continue; }
+    if (shift) keyq.push_back({0x12, false, true, 0});
+    keyq.push_back({code, ext, true, KEY_HOLD});
+    keyq.push_back({code, ext, false, 0});
+    if (shift) keyq.push_back({0x12, false, false, 0});
+    keyq.back().gap = (c == '\n') ? 20 : KEY_GAP;
+  }
+}
+static void key_frame() {   // called once per frame
+  if (key_wait > 0) { key_wait--; return; }
+  while (!keyq.empty()) {
+    Key k = keyq.front(); keyq.pop_front();
+    ps2_toggle ^= 1;
+    top->ps2_key = (ps2_toggle << 10) | (k.press << 9) | (k.ext << 8) | k.code;
+    // ps2_key changes need a few clk12 cycles to be seen; the core samples a toggle
+    for (int i = 0; i < 64; i++) tick();
+    if (k.gap) { key_wait = k.gap; return; }
+  }
+}
+
+// ---------------------------------------------------------------- HPS: ioctl downloads and SD blocks
+struct Download { int index; std::vector<uint8_t> data; };
+static std::deque<Download> dlq;
+static size_t dl_pos = 0; static int dl_phase = 0; static bool dl_active = false;
+
+static std::vector<uint8_t> disk[4];
+static std::string disk_path[4];
+static bool disk_dirty[4];
+static int sd_state = 0, sd_drive = 0, sd_wait = 0; static uint32_t sd_count = 0, sd_total = 0, sd_lba = 0;
+static int mount_pulse = 0; static uint8_t mount_mask = 0;
+static bool sd_log = false;
+
+static void hps_cycle() {   // once per clk_sys, before the rising edge
+  top->ioctl_wr = 0;
+  if (!dl_active && !dlq.empty()) {
+    dl_active = true; dl_pos = 0; dl_phase = 0;
+    top->ioctl_index = dlq.front().index; top->ioctl_download = 1;
+  } else if (dl_active) {
+    Download& d = dlq.front();
+    if (dl_phase == 0 && !top->ioctl_wait) {
+      if (dl_pos < d.data.size()) {
+        top->ioctl_addr = dl_pos; top->ioctl_dout = d.data[dl_pos]; top->ioctl_wr = 1; dl_pos++; dl_phase = 7;
+      } else {
+        top->ioctl_download = 0; dl_active = false; dlq.pop_front();
+        printf("[%6d] download done\n", frame);
+      }
+    } else if (dl_phase > 0) dl_phase--;
+  }
+
+  if (mount_pulse) { top->img_mounted = mount_mask; if (--mount_pulse == 0) { top->img_mounted = 0; } }
+
+  top->sd_buff_wr = 0;
+  switch (sd_state) {
+    case 0:
+      for (int d = 0; d < 4; d++) {
+        if ((top->sd_rd >> d) & 1 || (top->sd_wr >> d) & 1) {
+          sd_drive = d; sd_lba = top->sd_lba; sd_total = (top->sd_blk_cnt + 1) * 512; sd_count = 0;
+          sd_state = ((top->sd_rd >> d) & 1) ? 1 : 3; sd_wait = 200;
+          if (sd_log) printf("[%6d] sd %s drive %d lba %u blocks %u\n", frame, sd_state == 1 ? "rd" : "wr", d, sd_lba, sd_total / 512);
+          break;
+        }
+      }
+      break;
+    case 1:   // read: ack, then stream bytes
+      if (sd_wait) { sd_wait--; break; }
+      top->sd_ack = 1 << sd_drive; sd_state = 2; sd_wait = 2; break;
+    case 2:
+      if (sd_wait) { sd_wait--; break; }
+      if (sd_count < sd_total) {
+        uint64_t off = (uint64_t)sd_lba * 512 + sd_count;
+        top->sd_buff_addr = sd_count; top->sd_buff_dout = off < disk[sd_drive].size() ? disk[sd_drive][off] : 0;
+        top->sd_buff_wr = 1; sd_count++; sd_wait = 1;
+      } else { top->sd_ack = 0; sd_state = 0; }
+      break;
+    case 3:   // write: ack, present address, read sd_buff_din one cycle later
+      if (sd_wait) { sd_wait--; break; }
+      top->sd_ack = 1 << sd_drive; top->sd_buff_addr = 0; sd_state = 4; sd_wait = 2; break;
+    case 4:
+      if (sd_wait) { sd_wait--; break; }
+      {
+        uint64_t off = (uint64_t)sd_lba * 512 + sd_count;
+        if (off >= disk[sd_drive].size()) disk[sd_drive].resize(off + 1, 0);
+        disk[sd_drive][off] = top->sd_buff_din; disk_dirty[sd_drive] = true;
+        sd_count++;
+        if (sd_count < sd_total) { top->sd_buff_addr = sd_count; sd_wait = 1; }
+        else { top->sd_ack = 0; sd_state = 0; }
+      }
+      break;
+  }
+}
+
+// ---------------------------------------------------------------- real-time tape on the cassette input
+// play:FILE.wav drives UART_RXD (the core's cassette input without USE_AUDIO_IN) with the
+// comparator level of the WAV in real time: DC removed, 5% hysteresis (tools/sorc_tape.py).
+static std::vector<uint8_t> play_lvl; static double play_rate = 0, play_pos = 0; static bool playing = false;
+static void play_load(const std::string& p) {
+  auto d = read_file(p);
+  if (d.size() < 44 || memcmp(d.data(), "RIFF", 4)) { fprintf(stderr, "%s: not a WAV\n", p.c_str()); exit(1); }
+  size_t i = 12; int ch = 1, bits = 8; uint32_t rate = 44100; const uint8_t* data = nullptr; size_t len = 0;
+  while (i + 8 <= d.size()) {
+    uint32_t sz = d[i+4] | d[i+5] << 8 | d[i+6] << 16 | (uint32_t)d[i+7] << 24;
+    if (!memcmp(&d[i], "fmt ", 4)) { ch = d[i+10] | d[i+11] << 8; rate = d[i+12] | d[i+13] << 8 | d[i+14] << 16 | (uint32_t)d[i+15] << 24; bits = d[i+22]; }
+    if (!memcmp(&d[i], "data", 4)) { data = &d[i+8]; len = std::min<size_t>(sz, d.size() - i - 8); break; }
+    i += 8 + sz + (sz & 1);
+  }
+  int bps = bits / 8 * ch; size_t n = len / bps; std::vector<int> v(n);
+  for (size_t k = 0; k < n; k++) v[k] = bits == 8 ? (data[k * bps] - 128) * 256 : (int16_t)(data[k * bps] | data[k * bps + 1] << 8);
+  double mean = 0; for (int x : v) mean += x; mean /= n ? n : 1;
+  double peak = 1; for (int x : v) peak = std::max(peak, std::abs(x - mean));
+  double h = peak * 0.05; int lv = 1; play_lvl.resize(n);
+  for (size_t k = 0; k < n; k++) { double x = v[k] - mean; if (lv && x < -h) lv = 0; else if (!lv && x > h) lv = 1; play_lvl[k] = lv; }
+  play_rate = rate; play_pos = 0; playing = true;
+  printf("[%6d] play %s: %zu samples at %u Hz (%.1f s)\n", frame, p.c_str(), n, rate, n / (double)rate);
+}
+
+static void tick() {
+  if (playing) {
+    size_t k = (size_t)play_pos;
+    if (k < play_lvl.size()) top->uart_rxd = play_lvl[k]; else { playing = false; top->uart_rxd = 1; printf("[%6d] play end\n", frame); }
+    play_pos += play_rate / CLK_HZ;
+  }
+  hps_cycle();
+  bool c12 = top->clk12;
+  top->clk_sys = 0; top->eval();
+  top->clk_sys = 1; top->eval();
+  cycles++;
+  if (!c12 && top->clk12) {
+    video_pixel();
+    if (wavf) {
+      audio_acc += 48000.0;
+      if (audio_acc >= CLK_HZ / 4) { audio_acc -= CLK_HZ / 4; int16_t s = (int16_t)(top->audio_l - 0x8000); fwrite(&s, 2, 1, wavf); wav_n++; }
+    }
+  }
+}
+
+static void run_frame() {
+  int f = frame;
+  key_frame();
+  uint64_t guard = cycles + 4000000;
+  while (frame == f && cycles < guard) tick();
+}
+
+// ---------------------------------------------------------------- main
+static void usage() {
+  printf("Vsim_top [options] [--do ACTION]...\n"
+         "  --romdir DIR       exmo1-1.dat exmo1-2.dat exchr-1.dat bruce.dat (default roms)\n"
+         "  --monitor FILE     4 KB monitor instead of exmo1-1 + exmo1-2\n"
+         "  --fdc dd|mp|none   DreamDisk (default), Micropolis, none\n"
+         "  --mem 56|48|32     memory map (default 56)\n"
+         "  --ntsc             60 Hz timing\n"
+         "  --timeout N        frames per action before failing (default 600)\n"
+         "  --audio FILE.wav   capture audio\n"
+         "  --sd-log           log SD block requests\n"
+         "  --trace-io         log I/O port writes\n"
+         "  --quiet\n"
+         "  --do ACTION        see the top of sim_main.cpp\n");
+}
+
+int main(int argc, char** argv) {
+  Verilated::commandArgs(argc, argv);
+  setvbuf(stdout, nullptr, _IOLBF, 0);
+  std::string romdir = "roms", monitor, audio;
+  std::vector<std::string> actions;
+  int fdc = 0, mem = 0, timeout = 600; bool ntsc = false, quiet = false, trace_io = false;
+  for (int i = 1; i < argc; i++) {
+    std::string a = argv[i];
+    auto next = [&]() -> std::string { if (i + 1 >= argc) { usage(); exit(1); } return argv[++i]; };
+    if (a == "--help" || a == "-h") { usage(); return 0; }
+    else if (a == "--romdir") romdir = next();
+    else if (a == "--monitor") monitor = next();
+    else if (a == "--fdc") { std::string s = next(); fdc = s == "mp" ? 1 : s == "none" ? 2 : 0; }
+    else if (a == "--mem") { std::string s = next(); mem = s == "48" ? 1 : s == "32" ? 2 : 0; }
+    else if (a == "--ntsc") ntsc = true;
+    else if (a == "--timeout") timeout = atoi(next().c_str());
+    else if (a == "--audio") audio = next();
+    else if (a == "--sd-log") sd_log = true;
+    else if (a == "--trace-io") trace_io = true;
+    else if (a == "--quiet") quiet = true;
+    else if (a == "--do") actions.push_back(next());
+    else { fprintf(stderr, "unknown option %s\n", a.c_str()); usage(); return 1; }
+  }
+
+  top = new Vsim_top;
+  top->status = (ntsc ? 1u << 2 : 0) | (fdc << 5) | (mem << 7);
+  top->ps2_key = 0; top->uart_rxd = 1;
+  if (!audio.empty()) { wavf = fopen(audio.c_str(), "wb"); wav_hdr(wavf, 0); }
+
+  // boot ROM as the MRA builds it: monitor (4 KB) + exchr-1 (1 KB) + bruce PROM (32 bytes), index 0
+  std::vector<uint8_t> boot;
+  if (!monitor.empty()) boot = read_file(monitor);
+  else { boot = read_file(romdir + "/exmo1-1.dat"); auto b = read_file(romdir + "/exmo1-2.dat"); boot.insert(boot.end(), b.begin(), b.end()); }
+  boot.resize(4096, 0xFF);
+  auto chr = read_file(romdir + "/exchr-1.dat"); boot.insert(boot.end(), chr.begin(), chr.end());
+  auto prom = read_file(romdir + "/bruce.dat"); boot.insert(boot.end(), prom.begin(), prom.end());
+  dlq.push_back({0, boot});
+
+  top->reset = 1;
+  for (int i = 0; i < 64; i++) tick();
+  top->reset = 0;
+
+  int rc = 0;
+  for (size_t ai = 0; ai < actions.size() && rc == 0; ai++) {
+    std::string act = actions[ai], arg;
+    size_t colon = act.find(':');
+    if (colon != std::string::npos) { arg = act.substr(colon + 1); act = act.substr(0, colon); }
+    if (!quiet) printf("[%6d] %s %s\n", frame, act.c_str(), arg.c_str());
+    int start = frame;
+    if (act == "wait" || act == "gone") {
+      bool want = act == "wait";
+      for (size_t k; (k = arg.find("\\n")) != std::string::npos; ) arg.replace(k, 2, "\n");
+      for (;;) {
+        bool on = screen_text().find(arg) != std::string::npos;
+        if (on == want && keyq.empty()) break;
+        if (frame - start > timeout) { printf("TIMEOUT %s:%s\n%s", act.c_str(), arg.c_str(), screen_text().c_str()); rc = 2; break; }
+        run_frame();
+      }
+    } else if (act == "frames") {
+      int n = atoi(arg.c_str()); while (frame - start < n) run_frame();
+    } else if (act == "type") {
+      queue_text(arg);
+      while (!keyq.empty() || key_wait) run_frame();
+    } else if (act == "shot") save_shot(arg);
+    else if (act == "text") {
+      FILE* f = fopen(arg.c_str(), "w"); std::string s = screen_text(); fwrite(s.data(), 1, s.size(), f); fclose(f);
+    } else if (act == "screen") printf("%s", screen_text().c_str());
+    else if (act == "bin" || act == "wav" || act == "pac" || act == "mon" || act == "diskboot") {
+      int idx = act == "bin" ? 1 : act == "wav" ? 2 : act == "pac" ? 3 : act == "diskboot" ? 4 : 5;
+      dlq.push_back({idx, read_file(arg)});
+      while (!dlq.empty()) run_frame();
+    } else if (act == "play") {
+      play_load(arg);
+    } else if (act == "playend") {
+      while (playing) run_frame();
+    } else if (act == "disk") {
+      int n = atoi(arg.c_str()); std::string p = arg.substr(arg.find(':') + 1);
+      disk[n] = read_file(p); disk_path[n] = p;
+      top->img_size = disk[n].size(); mount_mask = 1 << n; mount_pulse = 4;
+    } else if (act == "reset") {
+      top->status |= 1; for (int i = 0; i < 1000; i++) tick(); top->status &= ~1u;
+    } else if (act == "pc") printf("PC=%04X\n", top->cpu_pc);
+    else if (act == "peek") {
+      unsigned a = strtoul(arg.c_str(), nullptr, 16); unsigned n = strtoul(arg.substr(arg.find(':') + 1).c_str(), nullptr, 16);
+      for (unsigned i = 0; i < n; i++) {
+        if (i % 16 == 0) printf("%s%04X:", i ? "\n" : "", a + i);
+        top->ram_raddr = a + i; top->eval(); printf(" %02X", top->ram_rdata);
+      }
+      printf("\n");
+    } else { fprintf(stderr, "unknown action %s\n", act.c_str()); rc = 1; }
+  }
+  (void)trace_io;
+
+  if (wavf) { fseek(wavf, 0, SEEK_SET); wav_hdr(wavf, wav_n); fclose(wavf); }
+  printf("frames %d, %.2f s emulated\n", frame, cycles / CLK_HZ);
+  top->final(); delete top;
+  return rc;
+}
