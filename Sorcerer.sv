@@ -299,7 +299,6 @@ wire  [7:0] disk_buf_dout;
 wire        disk_buf_cpu_wr;
 wire  [7:0] disk_buf_cpu_din;
 reg   [3:0] disk_mounted = 0;
-reg   [7:0] disk_buf[2048];
 reg   [8:0] disk_base = 0;
 reg         disk_ack_tgl = 0;
 reg         disk_busy = 0;
@@ -328,16 +327,31 @@ reg  [31:0] disk_lba = 0;
 wire  [3:0] core_disk_mounted = disk_mounted;
 wire  [1:0] disk_req_host_drive = disk_drive;
 wire [10:0] disk_buf_rd_addr = {2'b00, disk_base} + {1'b0, disk_buf_addr};
-wire [10:0] disk_buf_wr_addr = sd_buff_addr[10:0];
-wire [10:0] disk_buf_cpu_wr_addr = {2'b00, disk_base} + {1'b0, disk_buf_addr};
 wire  [5:0] disk_blk_cnt = {4'd0, disk_last_block};
 reg  [10:0] disk_end_addr = 0;
 
 assign sd_wr = disk_wr ? (4'b0001 << disk_active_drive) : 4'b0000;
-assign sd_buff_din[0] = disk_buf[sd_buff_addr[10:0]];
-assign sd_buff_din[1] = disk_buf[sd_buff_addr[10:0]];
-assign sd_buff_din[2] = disk_buf[sd_buff_addr[10:0]];
-assign sd_buff_din[3] = disk_buf[sd_buff_addr[10:0]];
+// Sector buffer: a block RAM, port A for hps_io (sd_buff), port B for the FDC (CPU side). Both
+// read registered: hps_io expects that, and the FDC samples the data long after it sets the address.
+wire  [7:0] disk_buf_hps_q;
+dpram #(.data_width_g(8), .addr_width_g(11)) disk_buf
+(
+	.clock    (clk_sys),
+	.ram_cs   (1'b1),
+	.wren_a   (disk_busy && sd_ack[disk_active_drive] && sd_buff_wr),
+	.address_a(sd_buff_addr[10:0]),
+	.data_a   (sd_buff_dout),
+	.q_a      (disk_buf_hps_q),
+	.ram_cs_b (1'b1),
+	.wren_b   (disk_buf_cpu_wr),
+	.address_b(disk_buf_rd_addr),
+	.data_b   (disk_buf_cpu_din),
+	.q_b      (disk_buf_dout)
+);
+assign sd_buff_din[0] = disk_buf_hps_q;
+assign sd_buff_din[1] = disk_buf_hps_q;
+assign sd_buff_din[2] = disk_buf_hps_q;
+assign sd_buff_din[3] = disk_buf_hps_q;
 assign sd_lba[0] = disk_lba;
 assign sd_lba[1] = disk_lba;
 assign sd_lba[2] = disk_lba;
@@ -348,7 +362,6 @@ assign sd_blk_cnt[2] = disk_blk_cnt;
 assign sd_blk_cnt[3] = disk_blk_cnt;
 assign sd_rd = disk_rd ? (4'b0001 << disk_active_drive) : 4'b0000;
 assign disk_ack = disk_ack_tgl;
-assign disk_buf_dout = disk_buf[disk_buf_rd_addr];
 
 always @(posedge clk_sys) begin
 	reg [18:0] sector_linear;
@@ -374,11 +387,9 @@ always @(posedge clk_sys) begin
 	if (img_mounted[3]) disk_mounted[3] <= 1;
 
 	if (disk_busy && sd_ack[disk_active_drive] && sd_buff_wr) begin
-		disk_buf[disk_buf_wr_addr] <= sd_buff_dout;
 		if (sd_buff_addr[10:0] == disk_end_addr)
 			disk_data_ready <= 1;
 	end
-	if (disk_buf_cpu_wr) disk_buf[disk_buf_cpu_wr_addr] <= disk_buf_cpu_din;
 
 	if (disk_start) begin
 		disk_start <= 0;
