@@ -80,7 +80,7 @@ module sim_top
 	output            wav_valid
 );
 
-wire [48:0] hps_bus;
+wire [45:0] hps_bus;
 wire [3:0]  adc_bus;
 wire [15:0] sdram_dq;
 

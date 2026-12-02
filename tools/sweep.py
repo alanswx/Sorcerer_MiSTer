@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sorc_tape
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SIM = os.path.join(HERE, '..', 'verilator', 'obj_nowav', 'Vsim_top')
+SIM = os.path.join(HERE, '..', 'verilator', 'obj_dir', 'Vsim_top')
 ROMS = os.path.join(HERE, '..', 'verilator', 'roms')
 BASIC = os.path.expanduser('~/dev2/future_computer_cores/Exidy_Sorcerer/software/liaquay_jsorcerer/'
                            'extracted/rom-packs/Exidy Standard Basic Ver 1.0 (1978).ROM')

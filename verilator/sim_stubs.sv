@@ -19,7 +19,7 @@ endmodule
 module hps_io #(parameter CONF_STR = "", parameter VDNUM = 1)
 (
 	input              clk_sys,
-	inout       [48:0] HPS_BUS,
+	inout       [45:0] HPS_BUS,
 	inout       [35:0] EXT_BUS,
 	output      [21:0] gamma_bus,
 	output             forced_scandoubler,
@@ -45,7 +45,7 @@ module hps_io #(parameter CONF_STR = "", parameter VDNUM = 1)
 	output      [15:0] ioctl_index,
 	output             ioctl_wr,
 	output      [26:0] ioctl_addr,
-	output      [15:0] ioctl_dout,
+	output       [7:0] ioctl_dout,
 	input              ioctl_wait
 );
 assign gamma_bus = 0;
@@ -64,7 +64,7 @@ assign ioctl_download = sim_top.ioctl_download;
 assign ioctl_index = {8'd0, sim_top.ioctl_index};
 assign ioctl_wr = sim_top.ioctl_wr;
 assign ioctl_addr = sim_top.ioctl_addr;
-assign ioctl_dout = {8'd0, sim_top.ioctl_dout};
+assign ioctl_dout = sim_top.ioctl_dout;
 endmodule
 
 module T80s #(
