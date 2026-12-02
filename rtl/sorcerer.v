@@ -1365,15 +1365,19 @@ always @(posedge CLK12) begin : KEYBOARD
 				9'h069: key_matrix[13][1] <= ~KEY_PRESSED; //KP 1
 				9'h06B: key_matrix[13][2] <= ~KEY_PRESSED; //KP 4
 				9'h075: key_matrix[13][3] <= ~KEY_PRESSED; //KP 8
+				9'h175: key_matrix[13][3] <= ~KEY_PRESSED; //Up = KP 8 (as MAME)
 				9'h06C: key_matrix[13][4] <= ~KEY_PRESSED; //KP 7
+				9'h16B: key_matrix[13][2] <= ~KEY_PRESSED; //Left = KP 4
 
 				9'h071: key_matrix[14][0] <= ~KEY_PRESSED; //KP .
 				9'h072: key_matrix[14][1] <= ~KEY_PRESSED; //KP 2
+				9'h172: key_matrix[14][1] <= ~KEY_PRESSED; //Down = KP 2
 				9'h073: key_matrix[14][2] <= ~KEY_PRESSED; //KP 5
 				9'h074: key_matrix[14][3] <= ~KEY_PRESSED; //KP 6
+				9'h174: key_matrix[14][3] <= ~KEY_PRESSED; //Right = KP 6
 				9'h07D: key_matrix[14][4] <= ~KEY_PRESSED; //KP 9
 
-				//9'h: key_matrix[15][3] <= ~KEY_PRESSED; // (KP =)
+				9'h077: key_matrix[15][3] <= ~KEY_PRESSED; //Num Lock = KP = (as MAME)
 				9'h07A: key_matrix[15][4] <= ~KEY_PRESSED; //KP 3
 			endcase
 		end
