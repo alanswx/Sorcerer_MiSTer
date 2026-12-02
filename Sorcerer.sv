@@ -190,8 +190,6 @@ assign HDMI_BLACKOUT = 0;
 wire [13:0] audio;
 
 assign AUDIO_S = 0;
-assign AUDIO_L = {audio, 2'b00};
-assign AUDIO_R = {audio, 2'b00};
 assign AUDIO_MIX = 2'b11;
 
 assign BUTTONS = 0;
@@ -204,35 +202,53 @@ assign VIDEO_ARX = (!ar) ? 12'd4 : (ar - 1'd1);
 assign VIDEO_ARY = (!ar) ? 12'd3 : 12'd0;
 
 `include "build_id.v" 
+// OSD after osd-standard.md / tape-standard.md: media and Load ROM on the top page, then
+// Memory, the pages, Changes pending and Apply and reset. FDC and Memory wait for the reset
+// (cfg); everything else acts at once. Status bits: 0 reset, 1 Unload PAC, 2 TV mode,
+// [4:3] free (was Noise), [6:5] FDC, [8:7] Memory, 9 Tape speed, 10 Rewind tape,
+// 11 Tape overlay, 12 Tape audio, [122:121] Aspect ratio.
+// Menumask: 0 changes pending, 1 no FDC (disks A, B), 2 not DreamDisk (disks C, D),
+// 3 not Micropolis (DiskBoot ROM).
 localparam CONF_STR = {
 	"Sorcerer;;",
-	"P1,Hardware;",
-	"P1O[6:5],FDC,DreamDisk,Micropolis,None;",
-	"P1O[8:7],Memory,56K,48K,32K;",
-	"P1O[9],Tape speed,3x,Normal;",
-	"P1T[10],Rewind tape;",
-	"P2,Video;",
-	"P2O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
-	"P2O[2],TV Mode,PAL,NTSC;",
-	"P2O[4:3],Noise,White,Red,Green,Blue;",
-	"P2O[11],Tape overlay,On,Off;",
 	"-;",
-	"F1,BIN,Load BIN;",
 	"F2,TA*WAV,Tape;",
-	"F3,BIN,Load PAC;",
-	"D4F4,DAT,Load DiskBoot;",
-	"F5,ROM,Load Monitor;",
-	"D0S0,DSK,Mount disk A;",
-	"D0S1,DSK,Mount disk B;",
-	"D1S2,DSK,Mount disk C;",
-	"D1S3,DSK,Mount disk D;",
+	"F3,ROMBIN,Load PAC;",
+	"F1,BIN,Load BIN;",
+	"D1S0,DSK,Disk A;",
+	"D1S1,DSK,Disk B;",
+	"D2S2,DSK,Disk C;",
+	"D2S3,DSK,Disk D;",
+	"F5,ROM,Load ROM;",
 	"-;",
-	"T[0],Reset;",
-	"R[0],Reset and close OSD;",
-	"v,14;", // [optional] config version 0-99.
-	        // If CONF_STR options are changed in incompatible way, then change version number too,
-			  // so all options will get default values on first start.
-	"V,v",`BUILD_DATE 
+	"O[8:7],Memory,56K,48K,32K;",
+	"-;",
+	"P1,Machine;",
+	"P2,Video;",
+	"P4,Audio;",
+	"P5,Advanced;",
+	"-;",
+	"h0-,Changes pending;",
+	"R[0],Apply and reset;",
+
+	"P1O[6:5],FDC,None,Micropolis,DreamDisk;",
+	"P1O[9],Tape speed,3x,Normal;",
+	"P1-;",
+	"P1T[1],Unload PAC;",
+	"P1T[10],Rewind tape;",
+
+	"P2O[2],TV Mode,PAL,NTSC;",
+	"P2-;",
+	"P2O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
+	"P2-;",
+	"P2O[11],Tape overlay,On,Off;",
+
+	"P4O[12],Tape audio,Off,On;",
+
+	"P5D3FC4,DAT,DiskBoot ROM;",
+
+	"v,15;",
+	"V,v",`BUILD_DATE
 };
 
 
@@ -247,6 +263,8 @@ wire diskboot_ready;
 wire tape_wait;                      // tape image download into DDR3
 wire wav_loaded, wav_tape;           // WAV player
 wire adc_tape, adc_act;              // line-in
+wire file_line;                      // .TAPE player's UART line
+wire tape_moving;                    // the deck plays and the tape moves
 
 wire [3:0] img_mounted;
 wire       img_readonly;
@@ -273,16 +291,23 @@ wire forced_scandoubler;
 wire   [1:0] buttons;
 wire [127:0] status;
 wire  [10:0] ps2_key;
-wire  [1:0] fdc_mode = status[6:5];
-wire        fdc_dreamdisk = fdc_mode == 2'd0;
+// the settings the machine runs with, taken from the OSD at every reset (Apply and reset, the
+// board's reset, a ROM or PAC load, the core starting)
+reg  [127:0] cfg = 0;
+wire        reset;
+always @(posedge clk_sys) if (reset) cfg <= status;
+wire        pending = status[8:5] != cfg[8:5];   // FDC, Memory
+
+wire  [1:0] fdc_mode = cfg[6:5];                 // 0 None, 1 Micropolis, 2 DreamDisk
+wire        fdc_dreamdisk = fdc_mode == 2'd2;
 wire        fdc_micropolis = fdc_mode == 2'd1;
-wire        fdc_none = fdc_mode == 2'd2;
-wire  [1:0] memory_mode = status[8:7];
+wire        fdc_none = !fdc_dreamdisk && !fdc_micropolis;
+wire  [1:0] memory_mode = cfg[8:7];
 wire [15:0] ram_top_exclusive = memory_mode == 2'd1 ? 16'hC000 :
                                 memory_mode == 2'd2 ? 16'h8000 : 16'hE000;
-wire [15:0] status_menumask = (fdc_none       ? 16'h0001 : 16'h0000) |
-                              (~fdc_dreamdisk ? 16'h0002 : 16'h0000) |
-                              (~fdc_micropolis ? 16'h0010 : 16'h0000);
+// rows that don't apply follow the OSD values at once
+wire        osd_dd = status[6:5] == 2'd2, osd_mp = status[6:5] == 2'd1;
+wire [15:0] status_menumask = {12'd0, !osd_mp, !osd_dd, !osd_dd && !osd_mp, pending};
 
 assign ioctl_wait = (ioctl_download && (ioctl_index == IOCTL_QUICK) && quick_clear_busy) || tape_wait;
 
@@ -336,7 +361,7 @@ pll pll
 reg rom_loaded = 0;
 reg pac_load_reset = 0;
 reg [3:0] pac_reset_cnt = 0;
-wire reset = RESET | status[0] | buttons[1] | ~rom_loaded | pac_load_reset;
+assign reset = RESET | status[0] | buttons[1] | ~rom_loaded | pac_load_reset;
 
 wire [1:0] col = status[4:3];
 
@@ -688,7 +713,7 @@ sorc_wav sorc_wav
 	.align    (wav_align        )
 );
 
-wire        file_line, file_running;
+wire        file_running;
 wire [24:0] file_pos;
 
 sorc_tapefile sorc_tapefile
@@ -709,7 +734,15 @@ sorc_tapefile sorc_tapefile
 	.pos      (file_pos         )
 );
 
-wire tape_moving = deck_play && (wav_running || file_running);
+assign tape_moving = deck_play && (wav_running || file_running);
+
+// Tape audio (P4): the tape signal at half level over the machine's sound while the deck plays
+// or the line-in hears a tape
+wire        tape_snd = wav_loaded ? wav_tape : adc_act ? adc_tape : file_line;
+wire        tape_hear = status[12] && (tape_moving || adc_act);
+wire [13:0] audio_out = tape_hear ? {1'b0, audio[13:1]} + (tape_snd ? 14'h1000 : 14'h0000) : audio;
+assign AUDIO_L = {audio_out, 2'b00};
+assign AUDIO_R = {audio_out, 2'b00};
 
 // Tape speed is read when the deck starts; turbo lasts while it plays
 reg  fast = 0, deck_play_d = 0;

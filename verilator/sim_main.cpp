@@ -371,7 +371,7 @@ static void usage() {
   printf("Vsim_top [options] [--do ACTION]...\n"
          "  --romdir DIR       exmo1-1.dat exmo1-2.dat exchr-1.dat bruce.dat (default roms)\n"
          "  --monitor FILE     4 KB monitor instead of exmo1-1 + exmo1-2\n"
-         "  --fdc dd|mp|none   DreamDisk (default), Micropolis, none\n"
+         "  --fdc none|mp|dd   none (default), Micropolis, DreamDisk\n"
          "  --mem 56|48|32     memory map (default 56)\n"
          "  --ntsc             60 Hz timing\n"
          "  --timeout N        frames per action before failing (default 600)\n"
@@ -394,7 +394,7 @@ int main(int argc, char** argv) {
     if (a == "--help" || a == "-h") { usage(); return 0; }
     else if (a == "--romdir") romdir = next();
     else if (a == "--monitor") monitor = next();
-    else if (a == "--fdc") { std::string s = next(); fdc = s == "mp" ? 1 : s == "none" ? 2 : 0; }
+    else if (a == "--fdc") { std::string s = next(); fdc = s == "mp" ? 1 : s == "dd" ? 2 : 0; }
     else if (a == "--mem") { std::string s = next(); mem = s == "48" ? 1 : s == "32" ? 2 : 0; }
     else if (a == "--ntsc") ntsc = true;
     else if (a == "--timeout") timeout = atoi(next().c_str());

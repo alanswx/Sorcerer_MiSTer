@@ -35,7 +35,10 @@ def plan(path):
 def run(path, outdir, speed):
     key = os.path.basename(path)
     stem = ''.join(c if c.isalnum() else '_' for c in key)[:80]
-    f, dur, err = plan(path)
+    try:
+        f, dur, err = plan(path)
+    except Exception as e:
+        return dict(file=key, result='SKIP', note='cannot decode: %s' % e, png='', secs=0)
     if f is None:
         return dict(file=key, result='SKIP', note=err, png='', secs=0)
     factor = 3 if speed == '3x' else 1
@@ -97,7 +100,7 @@ def main():
     global SIM
     if '--sim' in a:
         i = a.index('--sim'); SIM = a[i + 1]; del a[i:i + 2]
-    outdir, files = a[0], a[1:]
+    outdir, files = a[0], [os.path.abspath(f) for f in a[1:]]
     os.makedirs(outdir, exist_ok=True)
     tsv = os.path.join(outdir, 'results.tsv')
     rows, done = [], set()
