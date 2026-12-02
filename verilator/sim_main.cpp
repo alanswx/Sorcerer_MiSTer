@@ -265,7 +265,7 @@ static void hps_cycle() {   // once per clk_sys, before the rising edge
 // ---------------------------------------------------------------- real-time tape on the cassette input
 // play:FILE.wav drives UART_RXD (the core's cassette input without USE_AUDIO_IN) with the
 // comparator level of the WAV in real time: DC removed, 5% hysteresis (tools/sorc_tape.py).
-static std::vector<uint8_t> play_lvl; static double play_rate = 0, play_pos = 0; static bool playing = false;
+static std::vector<uint8_t> play_lvl; static double play_rate = 0, play_pos = 0; static bool playing = false; static uint64_t play_start = 0;
 static void play_load(const std::string& p) {
   auto d = read_file(p);
   if (d.size() < 44 || memcmp(d.data(), "RIFF", 4)) { fprintf(stderr, "%s: not a WAV\n", p.c_str()); exit(1); }
@@ -282,11 +282,40 @@ static void play_load(const std::string& p) {
   double peak = 1; for (int x : v) peak = std::max(peak, std::abs(x - mean));
   double h = peak * 0.05; int lv = 1; play_lvl.resize(n);
   for (size_t k = 0; k < n; k++) { double x = v[k] - mean; if (lv && x < -h) lv = 0; else if (!lv && x > h) lv = 1; play_lvl[k] = lv; }
-  play_rate = rate; play_pos = 0; playing = true;
+  play_rate = rate; play_pos = 0; playing = true; play_start = cycles;
   printf("[%6d] play %s: %zu samples at %u Hz (%.1f s)\n", frame, p.c_str(), n, rate, n / (double)rate);
 }
 
+static bool trace_io = false; static int io_prev = 0;
+static void io_trace() {   // one line per I/O cycle (IORQ low with RD or WR, not interrupt acknowledge)
+  int cur = !top->cpu_iorq_n && top->cpu_m1_n && (!top->cpu_rd_n || !top->cpu_wr_n);
+  if (cur && !io_prev) {}
+  if (!cur && io_prev) {}
+  static int done = 0;
+  if (cur && !done && top->cpu_cen) {
+    if (!top->cpu_wr_n) { printf("[%6d %.6f] OUT %02X,%02X pc=%04X\n", frame, (cycles - play_start) / CLK_HZ, top->cpu_addr & 0xFF, top->cpu_dout, top->cpu_pc); done = 1; }
+    else if (!top->cpu_rd_n) { static int last_port = -1, last_val = -1, rep = 0;
+      int port = top->cpu_addr & 0xFF, val = top->cpu_din;
+      if (false) rep++; else { if (rep) printf("         (x%d)\n", rep); rep = 0;
+        printf("[%6d %.6f] IN  %02X -> %02X pc=%04X\n", frame, (cycles - play_start) / CLK_HZ, port, val, top->cpu_pc); }
+      last_port = port; last_val = val; done = 1; }
+  }
+  if (!cur) done = 0;
+  io_prev = cur;
+}
+
+static FILE* cass_log = nullptr; static int cass_prev = -1;
 static void tick() {
+  static int full_prev = 0;
+  if (cass_log && playing && top->uart_full && !full_prev)
+    fprintf(cass_log, "%.6f RX %02X fe=%d\n", (cycles - play_start) / CLK_HZ, top->uart_data, top->uart_fe);
+  if (cass_log && playing && !top->uart_full && full_prev)
+    fprintf(cass_log, "%.6f READ\n", (cycles - play_start) / CLK_HZ);
+  full_prev = top->uart_full;
+  if (cass_log && playing) {
+    int c = top->cass_bit;
+    if (c != cass_prev) { fprintf(cass_log, "%.6f %d\n", (cycles - play_start) / CLK_HZ, c); cass_prev = c; }
+  }
   if (playing) {
     size_t k = (size_t)play_pos;
     if (k < play_lvl.size()) top->uart_rxd = play_lvl[k]; else { playing = false; top->uart_rxd = 1; printf("[%6d] play end\n", frame); }
@@ -298,6 +327,7 @@ static void tick() {
   top->clk_sys = 1; top->eval();
   cycles++;
   if (!c12 && top->clk12) {
+    if (trace_io) io_trace();
     video_pixel();
     if (wavf) {
       audio_acc += 48000.0;
@@ -334,7 +364,7 @@ int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IOLBF, 0);
   std::string romdir = "roms", monitor, audio;
   std::vector<std::string> actions;
-  int fdc = 0, mem = 0, timeout = 600; bool ntsc = false, quiet = false, trace_io = false;
+  int fdc = 0, mem = 0, timeout = 600; bool ntsc = false, quiet = false;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     auto next = [&]() -> std::string { if (i + 1 >= argc) { usage(); exit(1); } return argv[++i]; };
@@ -402,6 +432,10 @@ int main(int argc, char** argv) {
       while (!dlq.empty()) run_frame();
     } else if (act == "play") {
       play_load(arg);
+    } else if (act == "casslog") {
+      cass_log = fopen(arg.c_str(), "w");
+    } else if (act == "trace") {
+      trace_io = arg != "off";
     } else if (act == "playend") {
       while (playing) run_frame();
     } else if (act == "disk") {
@@ -420,7 +454,6 @@ int main(int argc, char** argv) {
       printf("\n");
     } else { fprintf(stderr, "unknown action %s\n", act.c_str()); rc = 1; }
   }
-  (void)trace_io;
 
   if (wavf) { fseek(wavf, 0, SEEK_SET); wav_hdr(wavf, wav_n); fclose(wavf); }
   printf("frames %d, %.2f s emulated\n", frame, cycles / CLK_HZ);

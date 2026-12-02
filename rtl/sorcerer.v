@@ -448,7 +448,11 @@ wire  [7:0] io_in_raw =
                        cpu_addr[1:0] == 2'b10 ? fdc_sector :
                        fdc_data_read) :
             fdc_ctrl_sel ? fdc_ctrl_read :
-            cpu_addr[1:0] == 2'b10 ? {2'b11, vcnt[8], kbd_in} :
+            // FE bit 5 is low during vertical blanking (MAME: active-low vblank). The monitor's
+            // tape loop (E2DA) calls E1A2, which spins while bit 5 is low, before every UART
+            // poll; with the old active-high polarity it polled only during vblank, about once
+            // a frame, and 1200 baud tapes overran the UART.
+            cpu_addr[1:0] == 2'b10 ? {2'b11, ~vcnt[8], kbd_in} :
             uart_data_sel ? (tape_emu_ready ? tape_emu_dout : uart_dout) :
             uart_ctrl_sel ? (tape_emu_ready ? 8'h02 : uart_status) :
             8'hff;

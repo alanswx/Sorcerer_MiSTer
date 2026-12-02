@@ -51,7 +51,13 @@ module sim_top
 	output            cpu_wr_n,
 	output            cpu_rd_n,
 	output      [7:0] cpu_dout,
-	output            cpu_cen
+	output            cpu_cen,
+	output      [7:0] cpu_din,
+	output            cass_bit,
+	output            uart_rx_line,
+	output            uart_full,
+	output      [7:0] uart_data,
+	output            uart_fe
 );
 
 wire [48:0] hps_bus;
@@ -147,5 +153,11 @@ assign cpu_wr_n   = emu.sorcerer.wr_n;
 assign cpu_rd_n   = emu.sorcerer.rd_n;
 assign cpu_dout   = emu.sorcerer.cpu_dout;
 assign cpu_cen    = emu.sorcerer.cen2;
+assign cpu_din    = emu.sorcerer.cpu_din;
+assign cass_bit   = emu.sorcerer.decoder[2];
+assign uart_rx_line = emu.sorcerer.uart.rx;
+assign uart_full = emu.sorcerer.uart.gen_uart_rx.full;
+assign uart_data = emu.sorcerer.uart.gen_uart_rx.rx_data;
+assign uart_fe = emu.sorcerer.uart.gen_uart_rx.fe;
 
 endmodule
