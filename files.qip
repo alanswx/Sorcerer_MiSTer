@@ -1,5 +1,6 @@
 set_global_assignment -name VERILOG_FILE rtl/sorcerer.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/dpram.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/disk_buf_ram.sv
 set_global_assignment -name VERILOG_FILE rtl/gen_uart.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/tape_ddr_buf.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/sorc_wav.sv

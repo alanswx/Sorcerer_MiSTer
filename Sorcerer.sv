@@ -334,15 +334,13 @@ assign sd_wr = disk_wr ? (4'b0001 << disk_active_drive) : 4'b0000;
 // Sector buffer: a block RAM, port A for hps_io (sd_buff), port B for the FDC (CPU side). Both
 // read registered: hps_io expects that, and the FDC samples the data long after it sets the address.
 wire  [7:0] disk_buf_hps_q;
-dpram #(.data_width_g(8), .addr_width_g(11)) disk_buf
+disk_buf_ram disk_buf
 (
 	.clock    (clk_sys),
-	.ram_cs   (1'b1),
 	.wren_a   (disk_busy && sd_ack[disk_active_drive] && sd_buff_wr),
 	.address_a(sd_buff_addr[10:0]),
 	.data_a   (sd_buff_dout),
 	.q_a      (disk_buf_hps_q),
-	.ram_cs_b (1'b1),
 	.wren_b   (disk_buf_cpu_wr),
 	.address_b(disk_buf_rd_addr),
 	.data_b   (disk_buf_cpu_din),
