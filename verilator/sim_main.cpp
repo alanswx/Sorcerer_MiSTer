@@ -196,7 +196,7 @@ static void queue_text(const std::string& t) {
     if (!char_code(c, code, shift, ext)) { fprintf(stderr, "cannot type '%c'\n", c); continue; }
     if (shift) keyq.push_back({0x12, false, true, 0});
     keyq.push_back({code, ext, true, KEY_HOLD});
-    keyq.push_back({code, ext, false, 0});
+    keyq.push_back({code, ext, false, shift ? KEY_HOLD : 0});   // a person lets go of Shift after the key
     if (shift) keyq.push_back({0x12, false, false, 0});
     keyq.back().gap = (c == '\n') ? 20 : KEY_GAP;
   }

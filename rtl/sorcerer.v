@@ -1373,6 +1373,13 @@ endfunction
 reg   [6:0] slot_key[12];        // {row, bit} pressed by each translated key
 reg  [11:0] slot_down = 0;
 reg   [3:0] ovr_slot = 4'd15;
+// The monitor reads the Shift row in each keyboard scan (every ~4 ms), not necessarily after the
+// key's row: a forced Shift that appears with the key can miss the scan that finds the key. So
+// the forced Shift leads the key by ~10 ms (two scans) and stays ~10 ms after it is let go.
+reg  [17:0] ovr_dly = 0;         // counts down from 2^17 - 1 CLK12 (10.4 ms)
+reg         pend = 0;            // a translated key waiting for its Shift lead
+reg   [6:0] pend_key;
+reg         ovr_hold = 0;        // the Shift override outlives its key
 wire        pc_shift = ~key_matrix[0][4];
 wire  [9:0] pcm = pc_map(KEY_CODE, pc_shift, KBD_PC);
 wire  [3:0] slot = pc_slot(KEY_CODE);
@@ -1386,19 +1393,39 @@ always @(posedge CLK12) begin : KEYBOARD
 		slot_down <= 0;
 		kbd_ovr <= 0;
 		ovr_slot <= 4'd15;
+		pend <= 0;
+		ovr_hold <= 0;
+		ovr_dly <= 0;
 	end else begin
+		if (ovr_dly) ovr_dly <= ovr_dly - 1'd1;
+		if (pend && ovr_dly == 1) begin key_matrix[pend_key[6:3]][pend_key[2:0]] <= 1'b0; pend <= 0; end
+		if (ovr_hold && ovr_dly == 1) begin kbd_ovr <= 0; ovr_hold <= 0; end
+
 		if (KEY_STROBE && !KEY_EXTENDED && slot != 4'd15 && (KEY_PRESSED ? pcm[9] : slot_down[slot])) begin
 			if (KEY_PRESSED) begin
 				if (slot_down[slot]) key_matrix[slot_key[slot][6:3]][slot_key[slot][2:0]] <= 1'b1;
-				key_matrix[pcm[6:3]][pcm[2:0]] <= 1'b0;
+				if (pend) key_matrix[pend_key[6:3]][pend_key[2:0]] <= 1'b0;   // an earlier key's lead cut short
 				slot_key[slot] <= pcm[6:0];
 				slot_down[slot] <= 1'b1;
 				kbd_ovr <= pcm[8:7];
 				ovr_slot <= slot;
+				ovr_hold <= 0;
+				if (pcm[8:7] == 2'd0) begin
+					key_matrix[pcm[6:3]][pcm[2:0]] <= 1'b0;                   // no Shift to force: at once
+					pend <= 0;
+				end else begin
+					pend <= 1;
+					pend_key <= pcm[6:0];
+					ovr_dly <= 18'h1FFFF;
+				end
 			end else begin
 				key_matrix[slot_key[slot][6:3]][slot_key[slot][2:0]] <= 1'b1;
 				slot_down[slot] <= 1'b0;
-				if (ovr_slot == slot) begin kbd_ovr <= 0; ovr_slot <= 4'd15; end
+				if (pend && pend_key == slot_key[slot]) pend <= 0;              // let go during the lead
+				if (ovr_slot == slot) begin
+					ovr_slot <= 4'd15;
+					if (kbd_ovr != 2'd0) begin ovr_hold <= 1; ovr_dly <= 18'h1FFFF; end
+				end
 			end
 		end
 		else if (KEY_STROBE) begin
