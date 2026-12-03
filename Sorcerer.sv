@@ -93,7 +93,7 @@ localparam CONF_STR = {
 
 	"P4O[12],Tape audio,Off,On;",
 
-	"P5D3FC4,DAT,DiskBoot ROM;",
+	"D3P5FC4,DAT,DiskBoot ROM;",   // masks before the page: Main strips H/D, then P
 
 	"v,15;",
 	"V,v",`BUILD_DATE

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Drive the Sorcerer core on a MiSTer over ssh + the mrext remote API, for hardware tests.
 
-  hw126.py mgl NAME FILE_INDEX:PATH ...   write /media/fat/hwtest_sorcerer/NAME.mgl and load it
+  hw126.py mgl NAME N:PATH sN:PATH ...   write /media/fat/hwtest_sorcerer/NAME.mgl (F row N, disk slot N) and load it
+  hw126.py cfg HEXBYTES                 write config/Sorcerer_v15.CFG (status bits, low byte first; v = CONF_STR version)
   hw126.py core                          load the core alone
   hw126.py type TEXT                     type TEXT (\\n = Return); capitals and !"#$%&()*:<>? with Shift
   hw126.py key NAME|CODE                 press one key (Linux keycode or a name: f12, esc, up...)
@@ -61,14 +62,18 @@ def main():
         c = a.pop(0)
         if c == 'mgl':
             name = a.pop(0); files = []
-            while a and ':' in a[0] and a[0].split(':', 1)[0].isdigit():
-                idx, p = a.pop(0).split(':', 1); files.append((int(idx), p))
+            while a and ':' in a[0] and a[0].split(':', 1)[0].lstrip('s').isdigit():
+                idx, p = a.pop(0).split(':', 1)
+                files.append(('s', int(idx[1:]), p) if idx.startswith('s') else ('f', int(idx), p))
             body = ['<mistergamedescription>', '  <rbf>%s</rbf>' % RBF]
-            for idx, p in files:
-                body.append('  <file delay="2" type="f" index="%d" path="%s"/>' % (idx, p))
+            for typ, idx, p in files:
+                body.append('  <file delay="2" type="%s" index="%d" path="%s"/>' % (typ, idx, p))
             body.append('</mistergamedescription>')
             ssh("mkdir -p %s && cat > %s/%s.mgl <<'EOF'\n%s\nEOF" % (DIR, DIR, name, '\n'.join(body)))
             load('%s/%s.mgl' % (DIR, name))
+        elif c == 'cfg':
+            b = bytes.fromhex(a.pop(0)).ljust(16, b'\0')
+            ssh("printf '%s' > /media/fat/config/Sorcerer_v15.CFG" % ''.join('\\x%02x' % x for x in b))
         elif c == 'core':
             name = ssh('ls /media/fat/%s_*.rbf | tail -1' % RBF).strip()
             load(name)
