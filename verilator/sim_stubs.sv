@@ -27,6 +27,8 @@ module hps_io #(parameter CONF_STR = "", parameter VDNUM = 1)
 	output     [127:0] status,
 	input       [15:0] status_menumask,
 	output      [10:0] ps2_key,
+	input        [2:0] ps2_kbd_led_use,
+	input        [2:0] ps2_kbd_led_status,
 
 	output       [3:0] img_mounted,
 	output             img_readonly,

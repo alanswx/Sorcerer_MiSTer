@@ -34,6 +34,7 @@ Machine >              FDC (None, Micropolis, DreamDisk), Tape speed (6x, Normal
                        Unload PAC, Rewind tape
 Video >                TV Mode (PAL, NTSC), Aspect ratio, Scale, Scandoubler Fx,
                        Tape overlay (On, Off)
+Input >                Keyboard (PC, Sorcerer), Swap Alt/Win keys (No, Yes)
 Audio >                Tape audio (Off, On)
 Advanced >             DiskBoot ROM (Micropolis boot ROM, remembered)
 Changes pending        shown while FDC or Memory differ from the running machine
@@ -99,9 +100,17 @@ them in this version.
 
 ## Keyboard
 
-The PC keyboard maps to the Sorcerer keys by position. Differences from the PC legends:
+Input > **Keyboard** picks how the PC keyboard maps to the Sorcerer's. It acts at once.
 
-| PC key | Sorcerer |
+- **PC** (the default): every key types what is printed on it (US layout). The Sorcerer pairs
+  its symbols differently (Shift 2 is `"`, `:` and `@` have keys of their own, `=` is Shift `-`),
+  so for those keys the core presses the Sorcerer key that has the symbol and holds the
+  Sorcerer's Shift on or off while the key is down.
+- **Sorcerer**: each PC key is the Sorcerer key in the same place, as in MAME, with the
+  Sorcerer's own pairs: for programs that read the keyboard by position or need Shift combinations
+  exactly as on the real machine.
+
+| PC key | Sorcerer mode |
 |---|---|
 | `` ` `` | `:` `*` |
 | `'` | `@` `` ` `` |
@@ -109,10 +118,17 @@ The PC keyboard maps to the Sorcerer keys by position. Differences from the PC l
 | `-` / Shift `-` | `-` / `=` |
 | `;` / Shift `;` | `;` / `+` |
 | Shift 1-9 | `!` `"` `#` `$` `%` `&` `'` `(` `)` |
-| Backspace | `_` (rub out) |
-| Caps Lock | Shift Lock |
-| Left Alt / Right Alt | Graphic / Repeat |
-| Home, Tab, Esc, Delete | Clear, Skip, Sel, Stop |
+| Shift Backspace | `_` |
+
+In both modes:
+
+| PC key | Sorcerer |
+|---|---|
+| Backspace | delete the last character (Shift + `_ RUB`) |
+| Caps Lock | Shift Lock (letters only; the Caps Lock LED shows it) |
+| Left Alt / Right Alt | Graphic / Repeat (Swap Alt/Win keys puts them on the Win keys) |
+| Home, Tab, Esc, Delete, Page Up | Clear, Skip, Sel, Stop, Line Feed |
+| F1, F2, F4, F5, F6 | Graphic, Sel, Repeat, Clear, Line Feed (as in MAME) |
 | Arrow keys | keypad 8, 4, 6, 2 (as in MAME) |
 | Num Lock | keypad `=` |
 

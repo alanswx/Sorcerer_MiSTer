@@ -8,7 +8,8 @@
 //   wait:TEXT          wait until TEXT appears on the screen (screen RAM F080-F7FF)
 //   gone:TEXT          wait until TEXT is no longer on the screen
 //   frames:N           run N frames
-//   type:TEXT          type TEXT on the keyboard (\n Return, \e Esc, \s Stop (Del))
+//   type:TEXT          type TEXT on the keyboard (\n Return, \e Esc, \s Stop (Del), \b Backspace,
+//                      \c Caps Lock); characters are typed as on the --kbd layout
 //   shot:FILE.png      save the current frame
 //   text:FILE          write the screen as text (64x30)
 //   bin:FILE           OSD Load BIN (index 1)      tape:FILE OSD Tape (.tape or .wav, index 2)
@@ -131,6 +132,9 @@ struct Key { uint8_t code; bool ext, press; int gap; };
 static std::deque<Key> keyq;
 static int key_wait = 0, ps2_toggle = 0;
 
+static bool kbd_sorcerer = false;   // --kbd sorcerer: OSD Keyboard Sorcerer (positional); default PC
+// the PC keystroke (PS/2 set 2) for a character, as someone at a US PC keyboard types it (OSD
+// Keyboard PC), or with --kbd sorcerer the key in the Sorcerer's place (MAME's matrix)
 static bool char_code(char c, uint8_t& code, bool& shift, bool& ext) {
   static const uint8_t lc[26] = {0x1C,0x32,0x21,0x23,0x24,0x2B,0x34,0x33,0x43,0x3B,0x42,0x4B,0x3A,
                                  0x31,0x44,0x4D,0x15,0x2D,0x1B,0x2C,0x3C,0x2A,0x1D,0x22,0x35,0x1A};
@@ -139,24 +143,38 @@ static bool char_code(char c, uint8_t& code, bool& shift, bool& ext) {
   if (c >= 'A' && c <= 'Z') { code = lc[c - 'A']; shift = true; return true; }
   if (c >= 'a' && c <= 'z') { code = lc[c - 'a']; return true; }
   if (c >= '0' && c <= '9') { code = dc[c - '0']; return true; }
-  // Sorcerer shifted digits (MAME sorcerer.cpp): 1! 2" 3# 4$ 5% 6& 7' 8( 9)
-  const char* sh = "!\"#$%&'()";
-  if (const char* p = strchr(sh, c)) { if (c) { code = dc[p - sh + 1]; shift = true; return true; } }
   switch (c) {
     case ' ':  code = 0x29; return true;
     case '\n': code = 0x5A; return true;
     case ',':  code = 0x41; return true;  case '<': code = 0x41; shift = true; return true;
     case '.':  code = 0x49; return true;  case '>': code = 0x49; shift = true; return true;
     case '/':  code = 0x4A; return true;  case '?': code = 0x4A; shift = true; return true;
-    case ';':  code = 0x4C; return true;  case '+': code = 0x4C; shift = true; return true;
-    case ':':  code = 0x0E; return true;  case '*': code = 0x0E; shift = true; return true;  // core: ` = :*
-    case '@':  code = 0x52; return true;  case '`': code = 0x52; shift = true; return true;  // core: ' = @`
     case '[':  code = 0x54; return true;  case '{': code = 0x54; shift = true; return true;
     case ']':  code = 0x5B; return true;  case '}': code = 0x5B; shift = true; return true;
     case '\\': code = 0x5D; return true;  case '|': code = 0x5D; shift = true; return true;
+  }
+  if (!kbd_sorcerer) {   // US PC legends
+    const char* sh = ")!@#$%^&*(";
+    if (const char* p = strchr(sh, c)) { if (c) { code = dc[p - sh]; shift = true; return true; } }
+    switch (c) {
+      case ';':  code = 0x4C; return true;  case ':': code = 0x4C; shift = true; return true;
+      case '\'': code = 0x52; return true;  case '"': code = 0x52; shift = true; return true;
+      case '-':  code = 0x4E; return true;  case '_': code = 0x4E; shift = true; return true;
+      case '=':  code = 0x55; return true;  case '+': code = 0x55; shift = true; return true;
+      case '`':  code = 0x0E; return true;  case '~': code = 0x0E; shift = true; return true;
+    }
+    return false;
+  }
+  // Sorcerer shifted digits (MAME sorcerer.cpp): 1! 2" 3# 4$ 5% 6& 7' 8( 9)
+  const char* sh = "!\"#$%&'()";
+  if (const char* p = strchr(sh, c)) { if (c) { code = dc[p - sh + 1]; shift = true; return true; } }
+  switch (c) {
+    case ';':  code = 0x4C; return true;  case '+': code = 0x4C; shift = true; return true;
+    case ':':  code = 0x0E; return true;  case '*': code = 0x0E; shift = true; return true;  // core: ` = :*
+    case '@':  code = 0x52; return true;  case '`': code = 0x52; shift = true; return true;  // core: ' = @`
     case '-':  code = 0x4E; return true;  case '=': code = 0x4E; shift = true; return true;
     case '^':  code = 0x55; return true;  case '~': code = 0x55; shift = true; return true;
-    case '_':  code = 0x66; return true;
+    case '_':  code = 0x66; shift = true; return true;   // Shift + Backspace
   }
   return false;
 }
@@ -170,6 +188,8 @@ static void queue_text(const std::string& t) {
       char e = t[++i];
       if (e == 'n') c = '\n';
       else if (e == 'e') { keyq.push_back({0x76, false, true, KEY_HOLD}); keyq.push_back({0x76, false, false, KEY_GAP}); continue; }
+      else if (e == 'c') { keyq.push_back({0x58, false, true, KEY_HOLD}); keyq.push_back({0x58, false, false, KEY_GAP}); continue; }   // \c: Caps Lock (Shift Lock)
+      else if (e == 'b') { keyq.push_back({0x66, false, true, KEY_HOLD}); keyq.push_back({0x66, false, false, KEY_GAP}); continue; }   // \b: Backspace
       else if (e == 's') { keyq.push_back({0x71, true, true, KEY_HOLD}); keyq.push_back({0x71, true, false, KEY_GAP}); continue; }
       else c = e;
     }
@@ -385,6 +405,7 @@ static void usage() {
          "  --fdc none|mp|dd   none (default), Micropolis, DreamDisk\n"
          "  --mem 56|48|32     memory map (default 56)\n"
          "  --ntsc             60 Hz timing\n"
+         "  --kbd pc|sorcerer  OSD Keyboard (default pc); type: actions type as on that layout\n"
          "  --timeout N        frames per action before failing (default 600)\n"
          "  --audio FILE.wav   capture audio\n"
          "  --sd-log           log SD block requests\n"
@@ -409,6 +430,7 @@ int main(int argc, char** argv) {
     else if (a == "--fdc") { std::string s = next(); fdc = s == "mp" ? 1 : s == "dd" ? 2 : 0; }
     else if (a == "--mem") { std::string s = next(); mem = s == "48" ? 1 : s == "32" ? 2 : 0; }
     else if (a == "--ntsc") ntsc = true;
+    else if (a == "--kbd") kbd_sorcerer = next() == "sorcerer";
     else if (a == "--timeout") timeout = atoi(next().c_str());
     else if (a == "--audio") audio = next();
     else if (a == "--sd-log") sd_log = true;
@@ -420,7 +442,7 @@ int main(int argc, char** argv) {
   }
 
   top = new Vsim_top;
-  top->status = (ntsc ? 1u << 2 : 0) | (fdc << 5) | (mem << 7);
+  top->status = (ntsc ? 1u << 2 : 0) | (fdc << 5) | (mem << 7) | (kbd_sorcerer ? 1u << 18 : 0);
   top->ps2_key = 0; top->uart_rxd = 1;
   if (!audio.empty()) { wavf = fopen(audio.c_str(), "wb"); wav_hdr(wavf, 0); }
 

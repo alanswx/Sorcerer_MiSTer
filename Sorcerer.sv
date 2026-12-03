@@ -50,7 +50,8 @@ assign BUTTONS = 0;
 // Memory, the pages, Changes pending and Apply and reset. FDC and Memory wait for the reset
 // (cfg); everything else acts at once. Status bits: 0 reset, 1 Unload PAC, 2 TV mode,
 // [4:3] free (was Noise), [6:5] FDC, [8:7] Memory, 9 Tape speed, 10 Rewind tape,
-// 11 Tape overlay, 12 Tape audio, [14:13] Scale, [17:15] Scandoubler Fx, [122:121] Aspect ratio.
+// 11 Tape overlay, 12 Tape audio, [14:13] Scale, [17:15] Scandoubler Fx, 18 Keyboard (PC, Sorcerer),
+// 19 Swap Alt/Win keys, [122:121] Aspect ratio.
 // Menumask: 0 changes pending, 1 no FDC (disks A, B), 2 not DreamDisk (disks C, D),
 // 3 not Micropolis (DiskBoot ROM).
 localparam CONF_STR = {
@@ -69,6 +70,7 @@ localparam CONF_STR = {
 	"-;",
 	"P1,Machine;",
 	"P2,Video;",
+	"P3,Input;",
 	"P4,Audio;",
 	"P5,Advanced;",
 	"-;",
@@ -88,6 +90,9 @@ localparam CONF_STR = {
 	"P2O[17:15],Scandoubler Fx,None,HQ2x,CRT 25%,CRT 50%,CRT 75%;",
 	"P2-;",
 	"P2O[11],Tape overlay,On,Off;",
+
+	"P3O[18],Keyboard,PC,Sorcerer;",
+	"P3O[19],Swap Alt/Win keys,No,Yes;",
 
 	"P4O[12],Tape audio,Off,On;",
 
@@ -140,6 +145,7 @@ wire forced_scandoubler;
 wire   [1:0] buttons;
 wire [127:0] status;
 wire  [10:0] ps2_key;
+wire         upcase;                  // the Sorcerer's Shift Lock, shown on the Caps Lock LED
 // the settings the machine runs with, taken from the OSD at every reset (Apply and reset, the
 // board's reset, a ROM or PAC load, the core starting)
 reg  [127:0] cfg = 0;
@@ -174,6 +180,8 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(4)) hps_io
 	.status_menumask(status_menumask),
 	
 	.ps2_key(ps2_key),
+	.ps2_kbd_led_use(3'b001),           // Caps Lock LED = the Sorcerer's Shift Lock
+	.ps2_kbd_led_status({2'b00, upcase}),
 
 	.img_mounted(img_mounted),
 	.img_readonly(img_readonly),
@@ -232,11 +240,15 @@ reg         key_strobe;
 wire        key_pressed;
 wire        key_extended;
 wire  [7:0] key_code;
-wire        upcase;
 
-assign key_extended = ps2_key[8];
+// Swap Alt/Win keys (OSD standard): Left/Right Alt (Graphic/Repeat) and the Win keys trade places
+wire  [8:0] key_raw = ps2_key[8:0];
+wire  [8:0] key_sw  = !status[19]       ? key_raw :
+                      key_raw == 9'h011 ? 9'h11F : key_raw == 9'h11F ? 9'h011 :
+                      key_raw == 9'h111 ? 9'h127 : key_raw == 9'h127 ? 9'h111 : key_raw;
+assign key_extended = key_sw[8];
 assign key_pressed  = ps2_key[9];
-assign key_code     = ps2_key[7:0];
+assign key_code     = key_sw[7:0];
 
 // Simple strobe on any change of ps2_key[10]
 always @(posedge clk12) begin
@@ -647,6 +659,7 @@ sorcerer sorcerer (
 	.KEY_PRESSED(key_pressed),
 	.KEY_EXTENDED(key_extended),
 	.KEY_CODE(key_code),
+	.KBD_PC(!status[18]),
 	.UPCASE(upcase),
 
 	.RAM_TOP_EXCLUSIVE(ram_top_exclusive),

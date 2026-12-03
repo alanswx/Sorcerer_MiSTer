@@ -46,6 +46,7 @@ module sorcerer #(
 	input         KEY_PRESSED,
 	input         KEY_EXTENDED,
 	input   [7:0] KEY_CODE, // PS2 keycode
+	input         KBD_PC,         // OSD Keyboard: 1 PC (keys type their PC legends), 0 Sorcerer (by position)
 	output        UPCASE,
 
 	input  [15:0] RAM_TOP_EXCLUSIVE,
@@ -177,6 +178,7 @@ reg         rs232_sel = 0;
 reg         baud_sel = 0;
 reg   [1:0] motor_ctrl = 0;
 reg   [4:0] key_matrix[16];
+reg   [1:0] kbd_ovr = 0;         // Shift override of the last translated key still held: 0 none, 2 off, 3 on
 wire  [4:0] kbd_in;
 wire  [7:0] uart_dout;
 wire  [7:0] uart_status;
@@ -1189,7 +1191,9 @@ assign      RAM_RD = quick_mem_active ? 1'b0 : (ramen & ~rd_n);
 assign      RAM_WR = quick_mem_active ? quick_ram_wr : ramen & ~wr_n;
 assign      RAM_DIN = quick_mem_active ? quick_data : fdc_ini_writeback ? fdc_ini_data : cpu_dout;
 
-assign      kbd_in = key_matrix[kbd_out];
+// Row 0 bit 4 is Shift: the PC layout forces it on or off while a translated key is held
+assign      kbd_in = kbd_out == 4'd0 ? {kbd_ovr == 2'd0 ? key_matrix[0][4] : ~kbd_ovr[0], key_matrix[0][3:0]}
+                                     : key_matrix[kbd_out];
 assign      uart_data_sel = ioen & cpu_addr[1:0] == 2'b00;
 assign      uart_ctrl_sel = ioen & cpu_addr[1:0] == 2'b01;
 reg         cen_4800 = 0, cen_19200 = 0, cen_38400 = 0;
@@ -1319,14 +1323,85 @@ assign MOTOR = motor_ctrl;
 assign BAUD1200 = baud_sel;
 assign UPCASE = ~key_matrix[0][3];
 
+// Keyboard. Most PC keys press the Sorcerer key in the same place (MAME's matrix). The keys
+// below pair their symbols differently on the two keyboards; with KBD_PC (OSD Keyboard PC) they
+// type what the PC key shows: the core presses the Sorcerer key that has the symbol and holds
+// the Sorcerer's Shift on or off while it is down (US layout). Backspace is the Sorcerer's
+// delete, Shift + _ RUB, in both modes (in Sorcerer mode Shift + Backspace gives the _).
+// The map: {translated, shift mode (0 as the PC's Shift, 2 off, 3 on), row, bit}.
+function automatic [9:0] pc_map(input [7:0] code, input sh, input pc);
+	case ({pc, sh, code})
+		{2'b10, 8'h0E}: pc_map = {1'b1, 2'd3, 4'd10, 3'd1};  // `  Shift @
+		{2'b11, 8'h0E}: pc_map = {1'b1, 2'd3, 4'd11, 3'd3};  // ~  Shift ^
+		{2'b10, 8'h1E}: pc_map = {1'b1, 2'd0, 4'd3,  3'd4};  // 2
+		{2'b11, 8'h1E}: pc_map = {1'b1, 2'd2, 4'd10, 3'd1};  // @
+		{2'b10, 8'h36}: pc_map = {1'b1, 2'd0, 4'd6,  3'd4};  // 6
+		{2'b11, 8'h36}: pc_map = {1'b1, 2'd2, 4'd11, 3'd3};  // ^
+		{2'b10, 8'h3D}: pc_map = {1'b1, 2'd0, 4'd7,  3'd4};  // 7
+		{2'b11, 8'h3D}: pc_map = {1'b1, 2'd3, 4'd6,  3'd4};  // &  Shift 6
+		{2'b10, 8'h3E}: pc_map = {1'b1, 2'd0, 4'd8,  3'd4};  // 8
+		{2'b11, 8'h3E}: pc_map = {1'b1, 2'd3, 4'd10, 3'd4};  // *  Shift :
+		{2'b10, 8'h46}: pc_map = {1'b1, 2'd0, 4'd8,  3'd3};  // 9
+		{2'b11, 8'h46}: pc_map = {1'b1, 2'd3, 4'd8,  3'd4};  // (  Shift 8
+		{2'b10, 8'h45}: pc_map = {1'b1, 2'd0, 4'd9,  3'd4};  // 0
+		{2'b11, 8'h45}: pc_map = {1'b1, 2'd3, 4'd8,  3'd3};  // )  Shift 9
+		{2'b10, 8'h4E}: pc_map = {1'b1, 2'd0, 4'd11, 3'd4};  // -
+		{2'b11, 8'h4E}: pc_map = {1'b1, 2'd2, 4'd11, 3'd0};  // _  (_ RUB)
+		{2'b10, 8'h55}: pc_map = {1'b1, 2'd3, 4'd11, 3'd4};  // =  Shift -
+		{2'b11, 8'h55}: pc_map = {1'b1, 2'd3, 4'd9,  3'd2};  // +  Shift ;
+		{2'b10, 8'h4C}: pc_map = {1'b1, 2'd0, 4'd9,  3'd2};  // ;
+		{2'b11, 8'h4C}: pc_map = {1'b1, 2'd2, 4'd10, 3'd4};  // :
+		{2'b10, 8'h52}: pc_map = {1'b1, 2'd3, 4'd7,  3'd4};  // '  Shift 7
+		{2'b11, 8'h52}: pc_map = {1'b1, 2'd3, 4'd3,  3'd4};  // "  Shift 2
+		{2'b10, 8'h66}, {2'b11, 8'h66},
+		{2'b00, 8'h66}: pc_map = {1'b1, 2'd3, 4'd11, 3'd0};  // Backspace: Shift + _ RUB
+		{2'b01, 8'h66}: pc_map = {1'b1, 2'd2, 4'd11, 3'd0};  // Sorcerer mode Shift + Backspace: _
+		default:        pc_map = 10'd0;
+	endcase
+endfunction
+
+// one slot per translated PC key: the Sorcerer key it pressed, to release the same one
+function automatic [3:0] pc_slot(input [7:0] code);
+	case (code)
+		8'h0E: pc_slot = 4'd0;  8'h1E: pc_slot = 4'd1;  8'h36: pc_slot = 4'd2;  8'h3D: pc_slot = 4'd3;
+		8'h3E: pc_slot = 4'd4;  8'h46: pc_slot = 4'd5;  8'h45: pc_slot = 4'd6;  8'h4E: pc_slot = 4'd7;
+		8'h55: pc_slot = 4'd8;  8'h4C: pc_slot = 4'd9;  8'h52: pc_slot = 4'd10; 8'h66: pc_slot = 4'd11;
+		default: pc_slot = 4'd15;
+	endcase
+endfunction
+
+reg   [6:0] slot_key[12];        // {row, bit} pressed by each translated key
+reg  [11:0] slot_down = 0;
+reg   [3:0] ovr_slot = 4'd15;
+wire        pc_shift = ~key_matrix[0][4];
+wire  [9:0] pcm = pc_map(KEY_CODE, pc_shift, KBD_PC);
+wire  [3:0] slot = pc_slot(KEY_CODE);
+
 always @(posedge CLK12) begin : KEYBOARD
 	if(RESET) begin
 		integer i;
 		for (i=0;i<16;i=i+1) begin
 			key_matrix[i] <= 5'h1F;
 		end
+		slot_down <= 0;
+		kbd_ovr <= 0;
+		ovr_slot <= 4'd15;
 	end else begin
-		if (KEY_STROBE) begin
+		if (KEY_STROBE && !KEY_EXTENDED && slot != 4'd15 && (KEY_PRESSED ? pcm[9] : slot_down[slot])) begin
+			if (KEY_PRESSED) begin
+				if (slot_down[slot]) key_matrix[slot_key[slot][6:3]][slot_key[slot][2:0]] <= 1'b1;
+				key_matrix[pcm[6:3]][pcm[2:0]] <= 1'b0;
+				slot_key[slot] <= pcm[6:0];
+				slot_down[slot] <= 1'b1;
+				kbd_ovr <= pcm[8:7];
+				ovr_slot <= slot;
+			end else begin
+				key_matrix[slot_key[slot][6:3]][slot_key[slot][2:0]] <= 1'b1;
+				slot_down[slot] <= 1'b0;
+				if (ovr_slot == slot) begin kbd_ovr <= 0; ovr_slot <= 4'd15; end
+			end
+		end
+		else if (KEY_STROBE) begin
 			casez ({KEY_EXTENDED, KEY_CODE})
 				9'h171: key_matrix[0][0] <= ~KEY_PRESSED; //Del (stop)
 				9'h011: key_matrix[0][1] <= ~KEY_PRESSED; //LALT (GRAPHICS)
@@ -1335,6 +1410,11 @@ always @(posedge CLK12) begin : KEYBOARD
 				9'h?12: key_matrix[0][4] <= ~KEY_PRESSED; //lshift
 				9'h?59: key_matrix[0][4] <= ~KEY_PRESSED; //rshift
 
+				9'h005: key_matrix[0][1] <= ~KEY_PRESSED; //F1 (graphic, as MAME)
+				9'h006: key_matrix[1][4] <= ~KEY_PRESSED; //F2 (sel, as MAME)
+				9'h00C: key_matrix[1][1] <= ~KEY_PRESSED; //F4 (repeat, as MAME)
+				9'h003: key_matrix[1][0] <= ~KEY_PRESSED; //F5 (clear, as MAME)
+				9'h00B: key_matrix[11][2] <= ~KEY_PRESSED; //F6 (line feed, as MAME)
 				9'h16C: key_matrix[1][0] <= ~KEY_PRESSED; //Home (clear)
 				9'h111: key_matrix[1][1] <= ~KEY_PRESSED; //RALT (repeat)
 				9'h?29: key_matrix[1][2] <= ~KEY_PRESSED; //space
@@ -1395,7 +1475,7 @@ always @(posedge CLK12) begin : KEYBOARD
 				9'h?54: key_matrix[10][3] <= ~KEY_PRESSED; //[
 				9'h?0E: key_matrix[10][4] <= ~KEY_PRESSED; //` (:)
 
-				9'h?66: key_matrix[11][0] <= ~KEY_PRESSED; //Backspace (RUB, _)
+				// Backspace (9'h066): translated in both modes, above
 				9'h?5A: key_matrix[11][1] <= ~KEY_PRESSED; //CR
 				9'h17D: key_matrix[11][2] <= ~KEY_PRESSED; //Pg Up (Line Feed)
 				9'h?55: key_matrix[11][3] <= ~KEY_PRESSED; //= (^)
