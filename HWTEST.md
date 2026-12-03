@@ -1,8 +1,34 @@
 # Hardware tests
 
-## 2026-12-02, MiSTer 126 (DE10-Nano, 10.0.2.126)
+## 2026-12-02 (2), 6x turbo and the video standard, MiSTer 126
 
-Core: `releases/Sorcerer_20261202.rbf` (md5 a30ed8653715fcff29478df72fb4be91), branch
+Core: `releases/Sorcerer_20261202.rbf` (md5 539d8d9a85195225ba7b2ab61acdcbe0), seed 3: timing
+met (setup +0.282 ns, hold +0.248 ns), 28% of the logic. Changes since (1): tape turbo 6x
+(CPU 12.6 MHz while the tape plays), `video_mixer` + `video_freak` (Scale, Scandoubler Fx,
+gamma, Original aspect from the pixel clock). Screenshots `hwtest_20261202/6x_*`.
+
+| # | test | result |
+|---|---|---|
+| 1 | Galaxians WAV, `LO` at 6x | OK: 0:41 of tape after 6 s, game runs (`6x_galx_run.png`). The build before the snow fix showed snow over the whole screen while loading (`6x_galx_mid_snow.png`) |
+| 2 | Chomp `.tape` at 6x | OK: `0:53/ 1:59 x6` after 8 s, clean screen, game runs (`6x_chomp_mid/run.png`) |
+| 3 | BASIC PAC + Wumpus WAV, `CLOAD` at 6x, `RUN` | OK, 3 times (`6x_wump*.png`). Once the `FOUND` line showed go address `0800` while the summary line had the right `0000`: one header byte misread from the WAV and shown before the monitor checks it; the load completed, and two repeats were clean |
+| 4 | Micropolis CP/M (normal speed) | OK: `DIR` (`6x_cpm.png`) |
+
+Not checked yet (needs someone at the screen): Scale and Scandoubler Fx on HDMI, the Original
+aspect at 1080p, a VGA monitor with `forced_scandoubler=1`, a 15 kHz CRT. Main's screenshot
+shows the core's own 512 x 240 picture, so it cannot check these.
+
+Bugs found and fixed for 6x (in the simulator; see the commit message of 555ddf9):
+- the CPU's video RAM write strobe came one clock late from the registered decode PROM;
+- CPU reads of video RAM, character ROM and RAM went through the video address mux and read the
+  video fetch's byte (the monitor's pointer at F000);
+- read snow over the whole screen while loading (hardware): in turbo only CPU writes take the
+  video address now.
+
+## 2026-12-02 (1), MiSTer 126 (DE10-Nano, 10.0.2.126)
+
+Core: build sorc_20261202_1608 seed 3 (md5 a30ed8653715fcff29478df72fb4be91; the release file
+was replaced by (2) the same day), branch
 `integrate`, Quartus 17.0.2 seed 3: timing met (setup +0.586 ns, hold +0.229 ns), 25% of the
 logic. Main_MiSTer on the box: build of 2026-10-20.
 
