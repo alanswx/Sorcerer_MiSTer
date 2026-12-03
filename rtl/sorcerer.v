@@ -1360,29 +1360,19 @@ function automatic [9:0] pc_map(input [7:0] code, input sh, input pc);
 	endcase
 endfunction
 
-// one slot per translated PC key: the Sorcerer key it pressed, to release the same one
-function automatic [3:0] pc_slot(input [7:0] code);
-	case (code)
-		8'h0E: pc_slot = 4'd0;  8'h1E: pc_slot = 4'd1;  8'h36: pc_slot = 4'd2;  8'h3D: pc_slot = 4'd3;
-		8'h3E: pc_slot = 4'd4;  8'h46: pc_slot = 4'd5;  8'h45: pc_slot = 4'd6;  8'h4E: pc_slot = 4'd7;
-		8'h55: pc_slot = 4'd8;  8'h4C: pc_slot = 4'd9;  8'h52: pc_slot = 4'd10; 8'h66: pc_slot = 4'd11;
-		default: pc_slot = 4'd15;
-	endcase
-endfunction
-
-reg   [6:0] slot_key[12];        // {row, bit} pressed by each translated key
-reg  [11:0] slot_down = 0;
-reg   [3:0] ovr_slot = 4'd15;
-// The monitor reads the Shift row in each keyboard scan (every ~4 ms), not necessarily after the
-// key's row: a forced Shift that appears with the key can miss the scan that finds the key. So
-// the forced Shift leads the key by ~10 ms (two scans) and stays ~10 ms after it is let go.
-reg  [17:0] ovr_dly = 0;         // counts down from 2^17 - 1 CLK12 (10.4 ms)
-reg         pend = 0;            // a translated key waiting for its Shift lead
-reg   [6:0] pend_key;
-reg         ovr_hold = 0;        // the Shift override outlives its key
+// One translated key at a time: its forced Shift leads it, it is held at least as long as the
+// lead (a quick tap still types), and the forced Shift stays a little after it is let go. The
+// monitor reads the Shift row in each keyboard scan (every ~4 ms), not necessarily after the
+// key's row, so a forced Shift that came with the key could miss the scan that finds the key.
+localparam XK_IDLE = 3'd0, XK_LEAD = 3'd1, XK_DOWN = 3'd2, XK_MIN = 3'd3, XK_TAIL = 3'd4;
+reg   [2:0] xk_state = XK_IDLE;
+reg  [17:0] xk_dly = 0;          // 2^17 CLK12 = 10.4 ms
+reg   [7:0] xk_code = 0;         // the PC key
+reg   [6:0] xk_key = 0;          // the Sorcerer key {row, bit}
+reg         xk_rel = 0;          // let go during the lead
 wire        pc_shift = ~key_matrix[0][4];
 wire  [9:0] pcm = pc_map(KEY_CODE, pc_shift, KBD_PC);
-wire  [3:0] slot = pc_slot(KEY_CODE);
+wire        xlated = !KEY_EXTENDED && (pc_map(KEY_CODE, 1'b0, KBD_PC) != 10'd0 || pc_map(KEY_CODE, 1'b1, KBD_PC) != 10'd0);
 
 always @(posedge CLK12) begin : KEYBOARD
 	if(RESET) begin
@@ -1390,41 +1380,45 @@ always @(posedge CLK12) begin : KEYBOARD
 		for (i=0;i<16;i=i+1) begin
 			key_matrix[i] <= 5'h1F;
 		end
-		slot_down <= 0;
 		kbd_ovr <= 0;
-		ovr_slot <= 4'd15;
-		pend <= 0;
-		ovr_hold <= 0;
-		ovr_dly <= 0;
+		xk_state <= XK_IDLE;
+		xk_dly <= 0;
 	end else begin
-		if (ovr_dly) ovr_dly <= ovr_dly - 1'd1;
-		if (pend && ovr_dly == 1) begin key_matrix[pend_key[6:3]][pend_key[2:0]] <= 1'b0; pend <= 0; end
-		if (ovr_hold && ovr_dly == 1) begin kbd_ovr <= 0; ovr_hold <= 0; end
+		if (xk_dly) xk_dly <= xk_dly - 1'd1;
+		if (xk_dly == 1) case (xk_state)
+			XK_LEAD: begin
+				key_matrix[xk_key[6:3]][xk_key[2:0]] <= 1'b0;
+				if (xk_rel) begin xk_state <= XK_MIN; xk_dly <= 18'h1FFFF; end
+				else xk_state <= XK_DOWN;
+			end
+			XK_MIN: begin
+				key_matrix[xk_key[6:3]][xk_key[2:0]] <= 1'b1;
+				xk_state <= XK_TAIL; xk_dly <= 18'h1FFFF;
+			end
+			XK_TAIL: begin kbd_ovr <= 0; xk_state <= XK_IDLE; end
+			default: ;
+		endcase
 
-		if (KEY_STROBE && !KEY_EXTENDED && slot != 4'd15 && (KEY_PRESSED ? pcm[9] : slot_down[slot])) begin
+		if (KEY_STROBE && xlated) begin
 			if (KEY_PRESSED) begin
-				if (slot_down[slot]) key_matrix[slot_key[slot][6:3]][slot_key[slot][2:0]] <= 1'b1;
-				if (pend) key_matrix[pend_key[6:3]][pend_key[2:0]] <= 1'b0;   // an earlier key's lead cut short
-				slot_key[slot] <= pcm[6:0];
-				slot_down[slot] <= 1'b1;
+				if (xk_state == XK_DOWN || xk_state == XK_MIN) key_matrix[xk_key[6:3]][xk_key[2:0]] <= 1'b1;
+				xk_code <= KEY_CODE;
+				xk_key  <= pcm[6:0];
+				xk_rel  <= 0;
 				kbd_ovr <= pcm[8:7];
-				ovr_slot <= slot;
-				ovr_hold <= 0;
 				if (pcm[8:7] == 2'd0) begin
-					key_matrix[pcm[6:3]][pcm[2:0]] <= 1'b0;                   // no Shift to force: at once
-					pend <= 0;
+					key_matrix[pcm[6:3]][pcm[2:0]] <= 1'b0;     // no Shift to force: at once
+					xk_state <= XK_DOWN; xk_dly <= 0;
 				end else begin
-					pend <= 1;
-					pend_key <= pcm[6:0];
-					ovr_dly <= 18'h1FFFF;
+					xk_state <= XK_LEAD; xk_dly <= 18'h1FFFF;
 				end
-			end else begin
-				key_matrix[slot_key[slot][6:3]][slot_key[slot][2:0]] <= 1'b1;
-				slot_down[slot] <= 1'b0;
-				if (pend && pend_key == slot_key[slot]) pend <= 0;              // let go during the lead
-				if (ovr_slot == slot) begin
-					ovr_slot <= 4'd15;
-					if (kbd_ovr != 2'd0) begin ovr_hold <= 1; ovr_dly <= 18'h1FFFF; end
+			end
+			else if (KEY_CODE == xk_code) begin
+				if (xk_state == XK_LEAD) xk_rel <= 1;
+				else if (xk_state == XK_DOWN) begin
+					key_matrix[xk_key[6:3]][xk_key[2:0]] <= 1'b1;
+					if (kbd_ovr != 2'd0) begin xk_state <= XK_TAIL; xk_dly <= 18'h1FFFF; end
+					else xk_state <= XK_IDLE;
 				end
 			end
 		end
