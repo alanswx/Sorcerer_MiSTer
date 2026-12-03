@@ -26,6 +26,8 @@ module hps_io #(parameter CONF_STR = "", parameter VDNUM = 1)
 	output       [1:0] buttons,
 	output     [127:0] status,
 	input       [15:0] status_menumask,
+	input              info_req,
+	input        [7:0] info,
 	output      [10:0] ps2_key,
 	input        [2:0] ps2_kbd_led_use,
 	input        [2:0] ps2_kbd_led_status,
@@ -67,6 +69,8 @@ assign ioctl_index = {8'd0, sim_top.ioctl_index};
 assign ioctl_wr = sim_top.ioctl_wr;
 assign ioctl_addr = sim_top.ioctl_addr;
 assign ioctl_dout = sim_top.ioctl_dout;
+reg info_req_d = 0;
+always @(posedge clk_sys) begin info_req_d <= info_req; if (info_req && !info_req_d) $display("OSD info %0d", info); end
 endmodule
 
 module T80s #(

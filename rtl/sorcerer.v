@@ -41,6 +41,9 @@ module sorcerer #(
 	input         TURBO,          // CPU, UART and cassette separator 6x (12.6 MHz CPU)
 	output reg    CPU_TICK = 0,   // toggles once per CPU clock enable
 	output reg    UART16_TICK = 0,// toggles once per UART receive enable (16 x the bit rate)
+	output  [7:0] RX_DATA,        // the UART's last received byte (the tape hint reads the tape's header)
+	output reg    RX_TICK = 0,    // toggles once per byte the UART receives (CLK12)
+	output        PAC_LOADED,     // a ROM PAC is plugged in (DL_CLK)
 
 	input         KEY_STROBE,
 	input         KEY_PRESSED,
@@ -181,6 +184,8 @@ reg   [4:0] key_matrix[16];
 reg   [1:0] kbd_ovr = 0;         // Shift override of the last translated key still held: 0 none, 2 off, 3 on
 wire  [4:0] kbd_in;
 wire  [7:0] uart_dout;
+assign      RX_DATA = uart_dout;
+reg         rx_dav_d = 0;
 wire  [7:0] uart_status;
 wire        uart_data_sel;
 wire        uart_ctrl_sel;
@@ -364,6 +369,7 @@ always @(posedge DL_CLK) begin : ROM_DL
 end
 
 reg         pac_loaded = 0;
+assign      PAC_LOADED = pac_loaded;
 
 always @(posedge DL_CLK) begin : PAC_DL
 	if (DL_WE & DL_PAC) begin
@@ -1233,6 +1239,8 @@ always @(posedge CLK12) begin
 	tape_rx_bit_meta <= TAPE_RX_BIT;
 	tape_rx_bit_sync <= tape_rx_bit_meta;
 	if (uart_rx_cen) UART16_TICK <= ~UART16_TICK;
+	rx_dav_d <= uart_status[1];
+	if (uart_status[1] && !rx_dav_d) RX_TICK <= ~RX_TICK;
 end
 
 always @(*) begin

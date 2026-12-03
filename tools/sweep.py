@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Load every tape of a corpus in the Verilator simulator and make a contact sheet.
 
-  sweep.py OUTDIR FILE...   [-j N] [--speed 6x|normal] [--sim PATH]
+  sweep.py OUTDIR FILE...   [-j N] [--speed 6x|normal] [--sim PATH] [--hint]
 
 Each tape (.tape or .wav) is decoded first with sorc_tape.py to find its first file:
   machine code   monitor: LO, then GO <go address> if it did not start by itself
   BASIC          Standard BASIC PAC: CLOAD, then RUN
+  --hint         type what the core's next-step hint shows instead: BASIC (also a start at C858)
+                 CLOAD then RUN, a tape with a start address LOG, any other LO
 The simulator plays the tape through the core's deck (OSD Tape, motor-controlled, turbo).
 Results: OUTDIR/results.tsv (restartable: tapes already in it are skipped) and OUTDIR/index.html.
 """
@@ -20,6 +22,9 @@ BASIC = os.path.expanduser('~/dev2/future_computer_cores/Exidy_Sorcerer/software
                            'extracted/rom-packs/Exidy Standard Basic Ver 1.0 (1978).ROM')
 
 
+HINT = False
+
+
 def plan(path):
     baud, st, _, dur = sorc_tape.load_stream(path)
     files = sorc_tape.parse(st)
@@ -29,6 +34,8 @@ def plan(path):
         return None, dur, 'no file decoded'
     f = files[0]
     basic = f['load'] == 0x01D5 or f['type'] == 0xC2
+    if HINT:
+        basic = basic or f['go'] == 0xC858          # the core's next-step hint (Sorcerer.sv)
     return dict(name=f['name'], basic=basic, go=f['go'], len=f['len'], ok=f['hdr_ok'] and f['bad'] == 0), dur, ''
 
 
@@ -52,6 +59,9 @@ def run(path, outdir, speed):
         args += ['--do', 'pac:' + BASIC, '--do', 'wait:READY', '--do', 'tape:' + path, '--do', 'type:CLOAD\\n',
                  '--do', 'tapeend', '--do', 'frames:50', '--do', 'text:' + txt + '.load',
                  '--do', 'type:RUN\\n', '--do', 'frames:300']
+    elif HINT:                                      # exactly what the hint says: LOG, or LO
+        args += ['--do', 'wait:>_', '--do', 'tape:' + path, '--do', 'type:%s\\n' % ('LOG' if f['go'] else 'LO'),
+                 '--do', 'tapeend', '--do', 'frames:100', '--do', 'text:' + txt + '.load', '--do', 'frames:300']
     else:
         args += ['--do', 'wait:>_', '--do', 'tape:' + path, '--do', 'type:LO\\n', '--do', 'tapeend',
                  '--do', 'frames:100', '--do', 'text:' + txt + '.load', '--do', 'goif:%X' % f['go'],
@@ -69,7 +79,7 @@ def run(path, outdir, speed):
         res = 'NOTFOUND'
     else:
         res = 'OK'
-    note = ('BASIC ' if f['basic'] else 'ML ') + f['name'] + ('' if f['ok'] else ' (image has CRC errors)')
+    note = ('BASIC ' if f['basic'] else 'LOG ' if HINT and f['go'] else 'ML ') + f['name'] + ('' if f['ok'] else ' (image has CRC errors)')
     return dict(file=key, result=res, note=note, png=png, secs=round(secs))
 
 
@@ -97,7 +107,9 @@ def main():
         i = a.index('-j'); jobs = int(a[i + 1]); del a[i:i + 2]
     if '--speed' in a:
         i = a.index('--speed'); speed = a[i + 1]; del a[i:i + 2]
-    global SIM
+    global SIM, HINT
+    if '--hint' in a:
+        HINT = True; a.remove('--hint')
     if '--sim' in a:
         i = a.index('--sim'); SIM = a[i + 1]; del a[i:i + 2]
     outdir, files = a[0], [os.path.abspath(f) for f in a[1:]]

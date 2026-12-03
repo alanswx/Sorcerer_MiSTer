@@ -60,11 +60,14 @@ localparam CONF_STR = {
 	"F2,TA*WAV,Tape;",
 	"F3,ROMBIN,Load PAC;",
 	"F1,BIN,Load BIN;",
-	"D1S0,DSK,Disk A;",
-	"D1S1,DSK,Disk B;",
-	"D2S2,DSK,Disk C;",
-	"D2S3,DSK,Disk D;",
-	"F5,ROM,Load ROM;",
+	"H1S0,DSK,Disk A;",
+	"h1-;",
+	"H1S1,DSK,Disk B;",
+	"h1-;",
+	"H2S2,DSK,Disk C;",
+	"h2-;",
+	"H2S3,DSK,Disk D;",
+	"h2-;",
 	"-;",
 	"O[8:7],Memory,56K,48K,32K;",
 	"-;",
@@ -96,7 +99,10 @@ localparam CONF_STR = {
 
 	"P4O[12],Tape audio,Off,On;",
 
-	"D3P5FC4,DAT,DiskBoot ROM;",   // masks before the page: Main strips H/D, then P
+	"P5FC5,ROM,Monitor ROM;",
+	"H3P5FC4,DAT,DiskBoot ROM;",   // masks before the page: Main strips H/D, then P
+	"h3P5-;",
+	"I,Tape ready (rewound),Tape format not supported;",
 
 	"v,15;",
 	"V,v",`BUILD_DATE
@@ -178,6 +184,8 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(4)) hps_io
 	.buttons(buttons),
 	.status(status),
 	.status_menumask(status_menumask),
+	.info_req(info_req),
+	.info(info),
 	
 	.ps2_key(ps2_key),
 	.ps2_kbd_led_use(3'b001),           // Caps Lock LED = the Sorcerer's Shift Lock
@@ -216,6 +224,7 @@ pll pll
 );
 
 reg rom_loaded = 0;
+reg mon_custom = 0;                  // a Monitor ROM was loaded: boot.rom keeps its hands off 0000-0FFF
 reg pac_load_reset = 0;
 reg [3:0] pac_reset_cnt = 0;
 assign reset = RESET | status[0] | buttons[1] | ~rom_loaded | pac_load_reset;
@@ -302,8 +311,12 @@ always @(posedge clk_sys) begin
     ioctl_downlD <= ioctl_download;
     pac_load_reset <= |pac_reset_cnt;
 
+    if (ioctl_download && ioctl_slot == IOCTL_MONITOR) mon_custom <= 1;
+
     if (ioctl_downlD & ~ioctl_download) begin
-        rom_loaded <= 1;
+        // boot.rom (monitor, character ROM, decode PROM) starts the machine; Main sends a
+        // remembered Monitor ROM (FC5) before it, so that load must not start it yet
+        if (ioctl_slot == IOCTL_ROM) rom_loaded <= 1;
         // A new PAC, monitor or DiskBoot ROM changes the memory map under the running
         // program (DiskBoot maps BC00-BFFF over the stack the monitor put at BD90), so reset.
         if (ioctl_slot == IOCTL_PAC || ioctl_slot == IOCTL_MONITOR || ioctl_slot == IOCTL_DISKBOOT) pac_reset_cnt <= 4'hF;
@@ -673,6 +686,9 @@ sorcerer sorcerer (
 	.TURBO(turbo),
 	.CPU_TICK(cpu_tick),
 	.UART16_TICK(uart16_tick),
+	.RX_DATA(rx_data),
+	.RX_TICK(rx_tick),
+	.PAC_LOADED(pac_loaded),
 
 	.KEY_STROBE(key_strobe),
 	.KEY_PRESSED(key_pressed),
@@ -697,7 +713,7 @@ sorcerer sorcerer (
 	.DL_ADDR(ioctl_addr[15:0]),
 	.DL_DATA(ioctl_dout),
 	.DL_WE(ioctl_wr),
-	.DL_ROM(ioctl_slot == IOCTL_ROM || ioctl_slot == IOCTL_MONITOR),
+	.DL_ROM(ioctl_slot == IOCTL_MONITOR || (ioctl_slot == IOCTL_ROM && !(mon_custom && ioctl_addr[15:12] == 4'd0))),
 	.DL_QUICK(ioctl_slot == IOCTL_QUICK),
 	.DL_PAC(ioctl_slot == IOCTL_PAC),
 	.DL_DISKBOOT(ioctl_slot == IOCTL_DISKBOOT),
@@ -825,8 +841,91 @@ video_freak video_freak
 	.SCALE({1'b0, status[14:13]})
 );
 
+// Next-step hint (tape-standard.md rules 25-28) from the tape's own first header
+// (rtl/sorc_tape_hdr.sv): a .TAPE is read as it downloads, a WAV through the bytes the UART
+// receives while it plays (so a WAV has no hint before its first play). While the deck is
+// stopped:
+//   at the start of a .TAPE   BASIC (loads at 01D5, type C2, or    TYPE CLOAD
+//                             starts at C858, in the BASIC PAC)
+//                             a start address in the header       TYPE LOG (loads and starts it)
+//                             no start address                    TYPE LO
+//   after a BASIC file        TYPE RUN, until Return is pressed
+// with LOAD THE BASIC PAC above it when the tape is BASIC and no PAC is plugged in (with the PAC
+// the machine starts in BASIC, where CLOAD is typed). Nothing at any other position.
+// tools/sweep.py --hint types exactly these commands for every tape in the test corpus.
+wire  [7:0] rx_data;
+wire        rx_tick, pac_loaded;
+reg   [2:0] rx_tick_s = 0;
+always @(posedge clk_sys) rx_tick_s <= {rx_tick_s[1:0], rx_tick};
+wire        rx_stb = rx_tick_s[2] ^ rx_tick_s[1];
+
+wire        fh_found, fh_valid, fh_done;      // .TAPE, read at download
+wire [24:0] fh_end;
+wire  [7:0] fh_type;
+wire [15:0] fh_len, fh_load, fh_go;
+sorc_tape_hdr tape_hdr_file
+(
+	.clk(clk_sys), .clear(tape_dl && !tape_dl_d),
+	.din(ioctl_dout[7:0]), .stb(tape_dl && ioctl_wr),
+	.found(fh_found), .valid(fh_valid), .done(fh_done), .end_at(fh_end),
+	.ftype(fh_type), .len(fh_len), .load(fh_load), .go(fh_go)
+);
+
+wire        wh_valid, wh_done;                // WAV, read from the UART while it plays
+wire  [7:0] wh_type;
+wire [15:0] wh_len, wh_load, wh_go;
+sorc_tape_hdr tape_hdr_wav
+(
+	.clk(clk_sys), .clear(tape_rewind),
+	.din(rx_data), .stb(rx_stb && wav_loaded && deck_play),
+	.found(), .valid(wh_valid), .done(wh_done), .end_at(),
+	.ftype(wh_type), .len(wh_len), .load(wh_load), .go(wh_go)
+);
+
+wire        h_valid = is_wav ? wh_valid : fh_valid;
+wire  [7:0] h_type  = is_wav ? wh_type  : fh_type;
+wire [15:0] h_load  = is_wav ? wh_load  : fh_load;
+wire [15:0] h_go    = is_wav ? wh_go    : fh_go;
+wire        h_basic = h_load == 16'h01D5 || h_type == 8'hC2 || h_go == 16'hC858;   // C858: BASIC's entry
+wire  [1:0] h_cmd   = h_basic ? 2'd0 : h_go != 0 ? 2'd1 : 2'd2;
+wire        h_pac   = h_basic;
+// the first file has gone by: a .TAPE's position is past its end, a WAV's UART saw it all
+wire        h_past  = is_wav ? wh_done : (fh_done && file_pos >= fh_end);
+wire        h_start = !is_wav && file_pos == 0;
+
+// RUN is shown until Return; a new tape or a rewind shows it again
+reg         ret_seen = 0, ps2_old = 0;
+always @(posedge clk_sys) begin
+	ps2_old <= ps2_key[10];
+	if (tape_rewind || !h_past) ret_seen <= 0;
+	else if (ps2_old != ps2_key[10] && ps2_key[9] && ps2_key[7:0] == 8'h5A) ret_seen <= 1;
+end
+
+wire        hint_run   = h_basic && h_past && !ret_seen;
+wire  [3:0] hint = (!tape_loaded || deck_play || !h_valid) ? 4'd0 :
+                   h_start  ? {1'b1, h_pac && !pac_loaded, h_cmd} :
+                   hint_run ? {1'b1, 1'b0, 2'd3} : 4'd0;
+
+// "Tape ready (rewound)" when an image is mounted, or "Tape format not supported" for a .TAPE
+// with no header in it, or a WAV the player cannot read; asked once the header had time
+// to be read (20 ms after the download)
+reg         info_req = 0;
+reg   [7:0] info = 0;
+reg  [20:0] info_wait = 0;
+always @(posedge clk_sys) begin
+	info_req <= 0;
+	if (tape_dl) info_wait <= 21'h1FFFFF;
+	else if (info_wait != 0) begin
+		info_wait <= info_wait - 1'd1;
+		if (info_wait == 1) begin
+			info <= (is_wav ? wav_valid : fh_found) ? 8'd1 : 8'd2;
+			info_req <= 1;
+		end
+	end
+end
+
 // tape status bar (rtl/sorc_tape_overlay.sv)
-wire [40:0] tape_status;
+wire [44:0] tape_status;
 wire        tape_status_req, tape_status_ack;
 
 sorc_tape_status sorc_tape_status
@@ -845,6 +944,7 @@ sorc_tape_status sorc_tape_status
 	.moving   (tape_moving      ),
 	.fast     (turbo            ),
 	.cpu_ce   (tape_cpu_ce      ),
+	.hint     (hint             ),
 	.status   (tape_status      ),
 	.req      (tape_status_req  ),
 	.ack      (tape_status_ack  )
