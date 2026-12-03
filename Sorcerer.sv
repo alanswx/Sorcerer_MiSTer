@@ -236,7 +236,7 @@ wire [7:0] video;
 // Keyboard
 ////////////////////////////////////////////////////////////
 
-reg         key_strobe;
+reg         key_strobe = 0;
 wire        key_pressed;
 wire        key_extended;
 wire  [7:0] key_code;
@@ -250,13 +250,13 @@ assign key_extended = key_sw[8];
 assign key_pressed  = ps2_key[9];
 assign key_code     = key_sw[7:0];
 
-// Simple strobe on any change of ps2_key[10]
+// One clk12 pulse per key event (ps2_key[10] toggles once per event). It used to toggle, and the
+// keyboard took it as a level: it applied the newest event over and over while it was 1 and
+// ignored events while it was 0, so every other event (often a release) waited for the next one.
 always @(posedge clk12) begin
     reg old_state;
     old_state <= ps2_key[10];
-    if(old_state != ps2_key[10]) begin
-       key_strobe <= ~key_strobe;
-    end
+    key_strobe <= old_state != ps2_key[10];
 end
 
 wire        uart_en = 1'b0;
