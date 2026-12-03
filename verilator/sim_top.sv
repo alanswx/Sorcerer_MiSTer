@@ -56,6 +56,13 @@ module sim_top
 	input      [15:0] ram_raddr,
 	output      [7:0] ram_rdata,
 	output     [15:0] cpu_pc,
+	output     [15:0] cpu_iy,
+	output      [7:0] cpu_acc,
+	output    [127:0] cpu_rf,
+	output            cpu_mreq_n,
+	output            cpu_ramen,
+	output      [7:0] cpu_ramq,
+	output            cpu_cen_now,
 	output     [15:0] cpu_addr,
 	output            cpu_m1_n,
 	output            cpu_iorq_n,
@@ -93,12 +100,12 @@ emu emu
 	.CE_PIXEL(),
 	.VIDEO_ARX(),
 	.VIDEO_ARY(),
-	.VGA_R(vga_r),
+	.VGA_R(),
 	.VGA_G(),
 	.VGA_B(),
-	.VGA_HS(vga_hs),
-	.VGA_VS(vga_vs),
-	.VGA_DE(vga_de),
+	.VGA_HS(),
+	.VGA_VS(),
+	.VGA_DE(),
 	.VGA_F1(),
 	.VGA_SL(),
 	.VGA_SCALER(),
@@ -162,10 +169,22 @@ assign sd_blk_cnt  = emu.disk_blk_cnt;
 assign sd_buff_din = emu.sd_buff_din[0];
 assign ioctl_wait  = emu.ioctl_wait;
 assign clk12       = emu.clk12;
+// the screen is taken before video_mixer (the core's pixels with the tape overlay, one per clk12)
+assign vga_r  = emu.ov_r;
+assign vga_hs = emu.hs;
+assign vga_vs = emu.vs;
+assign vga_de = ~(emu.hbl | emu.vbl);
 
 assign vram_rdata = emu.sorcerer.vram[vram_raddr];
 assign ram_rdata  = emu.ram.mem[ram_raddr];
 assign cpu_pc     = emu.sorcerer.cpu_reg[79:64];
+assign cpu_iy     = emu.sorcerer.cpu_reg[207:192];
+assign cpu_acc    = emu.sorcerer.cpu_reg[7:0];
+assign cpu_rf     = emu.sorcerer.cpu_reg[207:80];
+assign cpu_mreq_n = emu.sorcerer.mreq_n;
+assign cpu_ramen  = emu.sorcerer.ramen;
+assign cpu_ramq   = emu.sorcerer.RAM_DOUT;
+assign cpu_cen_now = emu.sorcerer.cpu_cen;   // T80 REG: ..., IY on top of the register file dump
 assign cpu_addr   = emu.sorcerer.cpu_addr;
 assign cpu_m1_n   = emu.sorcerer.m1_n;
 assign cpu_iorq_n = emu.sorcerer.iorq_n;

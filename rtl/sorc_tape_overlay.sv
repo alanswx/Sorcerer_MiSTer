@@ -2,7 +2,7 @@
 // Tape status bar over the picture (OSD "Tape overlay"), after the MiSTer tape standard
 // (tape-standard.md rules 19-24). While the deck plays, the bottom-left corner shows
 //
-//     TAPE > 0:09/ 1:22 x3
+//     TAPE > 0:09/ 1:22 x6
 //     [=========---------]
 //
 // elapsed / total time in tape time (what the tape would take at normal speed), the turbo
@@ -15,7 +15,7 @@
 // Times: a WAV's total is its data length / (rate x frame size); a .TAPE's is 11 bits per byte at
 // the monitor's baud rate (port FE bit 6 when the deck starts). Elapsed time counts CPU clock
 // enables while the tape moves: 2 106 333 a second at normal speed, the same count of tape time
-// at 3x (the enables come 3x as fast). Both saturate at 99:59.
+// at 6x (the enables come 6x as fast). Both saturate at 99:59.
 //-------------------------------------------------------------------------------------------------
 module sorc_tape_status
 (
@@ -164,7 +164,7 @@ wire [10:0] lx = (x - box_x) >> dx;                    // box-local, unscaled
 wire [10:0] ly = (y - box_y) >> dy;
 wire        in_box = enable && show && x >= box_x && x < box_x + box_w && y >= box_y && y < box_y + box_h;
 
-// text: "TAPE > m:ss/ m:ss x3"
+// text: "TAPE > m:ss/ m:ss x6"
 function automatic [4:0] glyph_of(input [4:0] col);
 	case (col)
 		5'd0: glyph_of = 5'd11;  5'd1: glyph_of = 5'd12;  5'd2: glyph_of = 5'd13;  5'd3: glyph_of = 5'd14; // TAPE
@@ -181,7 +181,7 @@ function automatic [4:0] glyph_of(input [4:0] col);
 		5'd16: glyph_of = {1'b0, total[7:4]};
 		5'd17: glyph_of = {1'b0, total[3:0]};
 		5'd19: glyph_of = fast ? 5'd18 : 5'd10;                                                             // x
-		5'd20: glyph_of = fast ? 5'd3 : 5'd10;                                                              // 3
+		5'd20: glyph_of = fast ? 5'd6 : 5'd10;                                                              // 6
 		default: glyph_of = 5'd10;                                                                          // space
 	endcase
 endfunction

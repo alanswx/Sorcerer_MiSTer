@@ -6,12 +6,12 @@ TOP  = sim_top
 MDIR = obj_dir
 EMU  = ../Sorcerer.sv
 EXE  = $(MDIR)/V$(TOP)
-V_SRC = sim_top.sv sim_stubs.sv $(EMU) ../rtl/sorcerer.v ../rtl/gen_uart.v ../rtl/dpram.sv ../rtl/disk_buf_ram.sv ../rtl/tape_ddr_buf.sv ../rtl/sorc_wav.sv ../rtl/sorc_tapefile.sv ../rtl/sorc_tape_overlay.sv t80sv/t80sv_all.sv
+V_SRC = sim_top.sv sim_stubs.sv $(EMU) ../rtl/sorcerer.v ../rtl/gen_uart.v ../rtl/dpram.sv ../rtl/disk_buf_ram.sv ../rtl/tape_ddr_buf.sv ../rtl/sorc_wav.sv ../rtl/sorc_tapefile.sv ../rtl/sorc_tape_overlay.sv ../sys/video_mixer.sv ../sys/scandoubler.v ../sys/hq2x.sv ../sys/gamma_corr.sv ../sys/video_freezer.sv ../sys/video_freak.sv ../sys/math.sv t80sv/t80sv_all.sv
 
-V_FLAGS = -DVERILATOR +incdir+. +incdir+.. +incdir+../rtl --cc --exe --build -j 0 --Mdir $(MDIR) --top-module $(TOP) --no-timing \
+V_FLAGS = -DVERILATOR -Wno-PROCASSWIRE +incdir+. +incdir+.. +incdir+../rtl --cc --exe --build -j 0 --Mdir $(MDIR) --top-module $(TOP) --no-timing \
 	-Wno-fatal -Wno-lint -Wno-style -Wno-MULTIDRIVEN \
 	--x-assign fast --x-initial fast --noassert -O3 \
-	-CFLAGS "-O2 -std=c++17" -LDFLAGS "-lz"
+	-CFLAGS "-O2 -std=c++17" -LDFLAGS "-lz" $(EXTRA)
 
 all: $(EXE)
 

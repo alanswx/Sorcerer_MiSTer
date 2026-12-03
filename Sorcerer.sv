@@ -44,17 +44,13 @@ assign BUTTONS = 0;
 
 //////////////////////////////////////////////////////////////////
 
-wire [1:0] ar = status[122:121];
-
-assign VIDEO_ARX = (!ar) ? 12'd4 : (ar - 1'd1);
-assign VIDEO_ARY = (!ar) ? 12'd3 : 12'd0;
 
 `include "build_id.v" 
 // OSD after osd-standard.md / tape-standard.md: media and Load ROM on the top page, then
 // Memory, the pages, Changes pending and Apply and reset. FDC and Memory wait for the reset
 // (cfg); everything else acts at once. Status bits: 0 reset, 1 Unload PAC, 2 TV mode,
 // [4:3] free (was Noise), [6:5] FDC, [8:7] Memory, 9 Tape speed, 10 Rewind tape,
-// 11 Tape overlay, 12 Tape audio, [122:121] Aspect ratio.
+// 11 Tape overlay, 12 Tape audio, [14:13] Scale, [17:15] Scandoubler Fx, [122:121] Aspect ratio.
 // Menumask: 0 changes pending, 1 no FDC (disks A, B), 2 not DreamDisk (disks C, D),
 // 3 not Micropolis (DiskBoot ROM).
 localparam CONF_STR = {
@@ -80,7 +76,7 @@ localparam CONF_STR = {
 	"R[0],Apply and reset;",
 
 	"P1O[6:5],FDC,None,Micropolis,DreamDisk;",
-	"P1O[9],Tape speed,3x,Normal;",
+	"P1O[9],Tape speed,6x,Normal;",
 	"P1-;",
 	"P1T[1],Unload PAC;",
 	"P1T[10],Rewind tape;",
@@ -88,6 +84,8 @@ localparam CONF_STR = {
 	"P2O[2],TV Mode,PAL,NTSC;",
 	"P2-;",
 	"P2O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
+	"P2O[14:13],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
+	"P2O[17:15],Scandoubler Fx,None,HQ2x,CRT 25%,CRT 50%,CRT 75%;",
 	"P2-;",
 	"P2O[11],Tape overlay,On,Off;",
 
@@ -482,8 +480,8 @@ assign LED_POWER = 0;
 // The Tape image (.TAPE byte stream or .WAV recording) goes to DDR3 and plays while a motor
 // relay is on (port FE bits 4, 5), from where it stopped: Rewind tape or a new image starts it
 // over. A WAV drives the cassette input through the core's data separator; a .TAPE feeds the
-// UART's receive line at the monitor's baud rate (rtl/sorc_tapefile.sv). Turbo (Tape speed 3x,
-// read at each motor start): the CPU, its UART clocks and the tape run 3x while the deck plays
+// UART's receive line at the monitor's baud rate (rtl/sorc_tapefile.sv). Turbo (Tape speed 6x,
+// read at each motor start): the CPU, its UART clocks and the tape run 6x while the deck plays
 // (tape-standard.md).
 
 wire tape_dl = ioctl_download && ioctl_slot == IOCTL_TAPE;
@@ -712,20 +710,88 @@ dpram #(
 );
 
 ///////////////////   VIDEO   ////////////////////
-wire rotate_ccw = 0;
-wire no_rotate = 1'b1;
-wire flip = ~no_rotate;
-wire video_rotated;
+///////////////////////   VIDEO OUT   ////////////////////////////
+// After video-standard.md. The machine draws one pixel per clk12 (12.637 MHz): 64 x 8 = 512
+// pixels a line, 30 x 8 = 240 lines. clk_sys is exactly 4x clk12 from the same PLL, so it is
+// CLK_VIDEO (video_mixer needs at least 4 clocks a pixel) and ce_pix marks each clk12 pixel.
+// The tape overlay is drawn before the mixer, on ce_pix.
 
-//screen_rotate screen_rotate (.*);
+reg pix_t = 0;
+always @(posedge clk12) pix_t <= ~pix_t;
 
-assign VGA_SL = 0;
-assign CLK_VIDEO = clk12;
-assign CE_PIXEL = 1'b1;
+reg       pix_t_d = 0, ce_pix = 0;
+reg       vid = 0, hbl = 1, vbl = 1, hs = 0, vs = 0;
+always @(posedge clk_sys) begin
+	pix_t_d <= pix_t;
+	ce_pix  <= pix_t != pix_t_d;
+	vid <= |video;
+	hbl <= HBlank;
+	vbl <= VBlank;
+	hs  <= HSync;
+	vs  <= VSync;
+end
 
-assign VGA_DE = ~(HBlank | VBlank);
-assign VGA_HS = HSync;
-assign VGA_VS = VSync;
+wire [7:0] mono = vid ? 8'hFF : 8'h00;
+wire [7:0] ov_r, ov_g, ov_b;
+
+wire [1:0] ar  = status[122:121];
+wire [2:0] sfx = status[17:15];                  // 0 None, 1 HQ2x, 2-4 CRT 25/50/75%
+wire [2:0] sl  = sfx ? sfx - 3'd1 : 3'd0;
+wire       scandoubler = sfx != 3'd0 || forced_scandoubler;
+assign VGA_SL = sl[1:0];
+
+video_mixer #(.LINE_LENGTH(530), .GAMMA(1)) video_mixer
+(
+	.CLK_VIDEO(clk_sys),
+	.CE_PIXEL(CE_PIXEL),
+	.ce_pix(ce_pix),
+	.scandoubler(scandoubler),
+	.hq2x(sfx == 3'd1),
+	.gamma_bus(gamma_bus),
+	.R(ov_r),
+	.G(ov_g),
+	.B(ov_b),
+	.HSync(hs),
+	.VSync(vs),
+	.HBlank(hbl),
+	.VBlank(vbl),
+	.HDMI_FREEZE(HDMI_FREEZE),
+	.freeze_sync(),
+	.VGA_R(VGA_R),
+	.VGA_G(VGA_G),
+	.VGA_B(VGA_B),
+	.VGA_VS(VGA_VS),
+	.VGA_HS(VGA_HS),
+	.VGA_DE(vga_de)
+);
+assign CLK_VIDEO = clk_sys;
+
+// Original aspect (video-standard.md, Sizes 2): 512 pixels at 12.637 MHz over 240 lines.
+//   NTSC: PAR = 6.1364 / 12.637 = 0.4856, 512 x 0.4856 : 240 = 6552:6325 ~ 4012:3873 (1.036)
+//   PAL:  PAR = 7.3750 / 12.637 = 0.5836, 512 x 0.5836 : 240 = 10738:8625 ~ 869:698 (1.245)
+// (TV Mode switches the video standard at the next frame, so this follows status at once.)
+wire        tv_pal = ~status[2];
+wire [11:0] arx_orig = tv_pal ? 12'd869 : 12'd4012;
+wire [11:0] ary_orig = tv_pal ? 12'd698 : 12'd3873;
+wire        vga_de;
+
+video_freak video_freak
+(
+	.CLK_VIDEO(clk_sys),
+	.CE_PIXEL(CE_PIXEL),
+	.VGA_VS(VGA_VS),
+	.HDMI_WIDTH(HDMI_WIDTH),
+	.HDMI_HEIGHT(HDMI_HEIGHT),
+	.VGA_DE(VGA_DE),
+	.VIDEO_ARX(VIDEO_ARX),
+	.VIDEO_ARY(VIDEO_ARY),
+	.VGA_DE_IN(vga_de),
+	.ARX((!ar) ? arx_orig : {10'd0, ar - 2'd1}),
+	.ARY((!ar) ? ary_orig : 12'd0),
+	.CROP_SIZE(12'd0),                           // 240 lines: no border to crop (rule 8)
+	.CROP_OFF(5'd0),
+	.SCALE({1'b0, status[14:13]})
+);
 
 // tape status bar (rtl/sorc_tape_overlay.sv)
 wire [40:0] tape_status;
@@ -752,37 +818,22 @@ sorc_tape_status sorc_tape_status
 	.ack      (tape_status_ack  )
 );
 
-wire [7:0] mono = video ? 8'hFF : 8'h00;
-
 sorc_tape_overlay sorc_tape_overlay
 (
-	.clk      (clk12            ),
-	.ce_pix   (1'b1             ),
+	.clk      (clk_sys          ),
+	.ce_pix   (ce_pix           ),
 	.enable   (!status[11]      ),
 	.status   (tape_status      ),
 	.req      (tape_status_req  ),
 	.ack      (tape_status_ack  ),
-	.hblank   (HBlank           ),
-	.vblank   (VBlank           ),
+	.hblank   (hbl              ),
+	.vblank   (vbl              ),
 	.r_in     (mono             ),
 	.g_in     (mono             ),
 	.b_in     (mono             ),
-	.r_out    (VGA_R            ),
-	.g_out    (VGA_G            ),
-	.b_out    (VGA_B            )
+	.r_out    (ov_r             ),
+	.g_out    (ov_g             ),
+	.b_out    (ov_b             )
 );
 
-/*
-arcade_video #(256,24) arcade_video
-(
-	.*,
-	.clk_video(clk_sys),
-	.RGB_in({ video, video, video }),
-	.HBlank(HBlank),
-	.VBlank(VBlank),
-	.HSync(HSync),
-	.VSync(VSync),
-	.fx(0)
-);
-*/
 endmodule

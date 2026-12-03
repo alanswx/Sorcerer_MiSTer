@@ -38,7 +38,7 @@ module sorcerer #(
 	output        BAUD1200,       // port FE bit 6: cassette at 1200 baud
 	input         PAL,
 	input         ALTTIMINGS,
-	input         TURBO,          // CPU, UART and cassette separator 3x (6.3 MHz CPU)
+	input         TURBO,          // CPU, UART and cassette separator 6x (12.6 MHz CPU)
 	output reg    CPU_TICK = 0,   // toggles once per CPU clock enable
 	output reg    UART16_TICK = 0,// toggles once per UART receive enable (16 x the bit rate)
 
@@ -99,7 +99,14 @@ module sorcerer #(
 
 // clock enables
 reg cen6 = 0, cen2 = 0, cen4 = 0;
-wire cpu_cen = TURBO ? cen6 : cen2;   // 2.106 MHz, or 6.3 MHz (3x) while a tape plays in turbo
+// 2.106 MHz, or every CLK12 (12.64 MHz, 6x) while a tape plays in turbo: the largest factor that
+// divides CLK12 (tape-standard.md rule 9). Every memory the CPU reads is registered on CLK12, so
+// its data is there one clock after the address, before the T80 samples it.
+`ifdef FORCE_TURBO
+wire cpu_cen = 1'b1;
+`else
+wire cpu_cen = TURBO | cen2;
+`endif
 always @(posedge CLK12) if (cpu_cen) CPU_TICK <= ~CPU_TICK;
 reg   [2:0] cnt = 0;
 always @(posedge CLK12) begin
@@ -120,10 +127,15 @@ reg   [7:0] charrom[1024];
 reg   [7:0] charrom_q = 0;
 reg   [7:0] charram[1024];
 reg   [7:0] charram_q = 0;
+// CPU-side copies (see "CPU reads of video RAM" below)
+reg  [7:0] vram_c[2048];
+reg  [7:0] charrom_c[1024];
+reg  [7:0] charram_c[1024];
 
 always @(posedge DL_CLK) begin
 	if (DL_WE & DL_ROM & DL_ADDR[15:12] == 1) begin
 		if (DL_ADDR[11:0] < 1024) charrom[DL_ADDR[9:0]] <= DL_DATA;
+		if (DL_ADDR[11:0] < 1024) charrom_c[DL_ADDR[9:0]] <= DL_DATA;
 		else rom_2b[DL_ADDR[4:0]] <= DL_DATA;
 	end
 end
@@ -205,6 +217,12 @@ always @(posedge CLK12) begin
 end
 
 assign      tb = acpu ? cpu_addr[11:0] : {dl[10], vcnt[7:3], hcnt[7:2]};
+// The CPU's video memory selects and write strobe come from the same PROM without the register:
+// a 12.6 MHz (turbo) write lasts one CLK12, and a select one clock late would miss it. The
+// character generator's fetch (char_shift below) keeps the registered copy.
+wire  [7:0] rom_2b_c = rom_2b[{~acpu, tb[11:10], rd_n, wr_n}];
+wire        cpu_cs1 = rom_2b_c[0], cpu_cs2 = rom_2b_c[1], cpu_cs3 = rom_2b_c[2], cpu_cs4 = rom_2b_c[3];
+wire        cpu_db1e = rom_2b_c[5];
 wire        quick_dl = DL_QUICK & DL;
 wire        quick_mem_active;
 reg   [7:0] vram[2048];
@@ -230,13 +248,35 @@ end
 
 reg  [7:0] char_shift = 0; // 8d
 
+// CPU reads of video RAM, character ROM and character RAM. The video circuit addresses these
+// memories through tb/dl, which follow the CPU only while it drives MREQ (acpu); at 12.6 MHz
+// (turbo) a read has MREQ for one clock, and the registered read would still hold the video
+// fetch's byte when the CPU samples it. Each memory has a copy, written the same way and read
+// at the CPU's address, which is stable from T1. (A third port on one block RAM is not possible:
+// each already has a write port and the video read port.)
+reg  [7:0] vram_cpu_q = 0, charrom_cpu_q = 0, charram_cpu_q = 0;
+initial begin
+	integer i;
+	for (i=0;i<2048;i=i+1) vram_c[i] = i[7:0];
+	for (i=0;i<1024;i=i+1) charram_c[i] = 8'h00;
+end
+
+always @(posedge CLK12) begin
+	vram_cpu_q <= vram_c[cpu_addr[10:0]];
+	if (quick_vram_wr) vram_c[quick_addr[10:0]] <= quick_data;
+	else if ((!cpu_cs1 | !cpu_cs2) & !write_n) vram_c[tb[10:0]] <= cpu_dout;
+	charram_cpu_q <= charram_c[cpu_addr[9:0]];
+	if ((!cpu_cs4 & !write_n) | (pcgsel & ~wr_n)) charram_c[dl[9:0]] <= cpu_dout;
+	charrom_cpu_q <= charrom_c[cpu_addr[9:0]];
+end
+
 always @(posedge CLK12) begin
 	vram_dout <= vram[tb[10:0]];
 	if (quick_vram_wr) vram[quick_addr[10:0]] <= quick_data;
-	else if ((!cs1 | !cs2) & !write_n) vram[tb[10:0]] <= cpu_dout;
+	else if ((!cpu_cs1 | !cpu_cs2) & !write_n) vram[tb[10:0]] <= cpu_dout;
 	charrom_q <= charrom[dl[9:0]];
 	charram_q <= charram[dl[9:0]];
-	if ((!cs4 & !write_n) | (pcgsel & ~wr_n)) charram[dl[9:0]] <= cpu_dout;
+	if ((!cpu_cs4 & !write_n) | (pcgsel & ~wr_n)) charram[dl[9:0]] <= cpu_dout;
 	if (cen6 & buffload) dl_r[10:3] <= vram_dout; //5d
 	if (cen6 & buffload & ~ihb & ~acpu)
 		char_shift <= !cs3 ? charrom_q : charram_q;
@@ -275,7 +315,7 @@ T80s T80 (
 wire        inta_n = m1_n | iorq_n;
 wire        up8k = &{cpu_addr[15:13], rfsh_n};
 assign      acpu = &{up8k, cpu_addr[12], ~mreq_n} /* synthesis keep */;
-assign      write_n = acpu ? xwr : 1'b1;
+assign      write_n = acpu ? rom_2b_c[7] : 1'b1;
 reg   [7:0] rom[4096];
 reg   [7:0] rom_dout = 0;
 reg   [7:0] diskboot[1024];
@@ -460,7 +500,7 @@ wire  [7:0] io_in_raw =
 wire  [7:0] io_in = (~rd_n === 1'b1) ? io_in_raw : 8'hff;
 
 // Turbo: the monitor's tape loop waits for the end of vblank (E1A2) before every UART poll, so
-// with the tape and UART 3x faster the real 4.6 ms vblank would overrun the UART. While TURBO is
+// with the tape and UART 6x faster the real 4.6 ms vblank would overrun the UART. While TURBO is
 // on, FE bit 5 comes from a frame counted in CPU clock enables instead, with the real frame's
 // proportions, so it speeds up with everything else the loader times with (tape-standard.md
 // rule 7). PAL: 312 lines, 72 blanked, 42127 CPU cycles a frame; NTSC: 262 / 22 / 35106.
@@ -917,15 +957,15 @@ always @(posedge CLK12) begin
 	end
 end
 
-assign      cpu_din = pcgsel ? charram_q :
+assign      cpu_din = pcgsel ? charram_cpu_q :
                       romcs ? rom_dout :
                       diskbootsel ? diskboot_dout :
                       microsel ? micro_in :
                       ramen ? RAM_DOUT :
                       pacsel ? pac_dout:
-                      ((~cs1 | ~cs2) & ~db1e) ? vram_dout :
-                      (~cs3 & ~db1e) ? charrom_q :
-                      (~cs4 & ~db1e) ? charram_q :
+                      ((~cpu_cs1 | ~cpu_cs2) & ~cpu_db1e) ? vram_cpu_q :
+                      (~cpu_cs3 & ~cpu_db1e) ? charrom_cpu_q :
+                      (~cpu_cs4 & ~cpu_db1e) ? charram_cpu_q :
                       (ioen | fdc_sel | fdc_ctrl_sel) ? io_in : 8'hff;
 
 reg  [15:0] quick_exec = 0;

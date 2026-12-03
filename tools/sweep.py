@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Load every tape of a corpus in the Verilator simulator and make a contact sheet.
 
-  sweep.py OUTDIR FILE...   [-j N] [--speed 3x|normal] [--sim PATH]
+  sweep.py OUTDIR FILE...   [-j N] [--speed 6x|normal] [--sim PATH]
 
 Each tape (.tape or .wav) is decoded first with sorc_tape.py to find its first file:
   machine code   monitor: LO, then GO <go address> if it did not start by itself
@@ -41,12 +41,12 @@ def run(path, outdir, speed):
         return dict(file=key, result='SKIP', note='cannot decode: %s' % e, png='', secs=0)
     if f is None:
         return dict(file=key, result='SKIP', note=err, png='', secs=0)
-    factor = 3 if speed == '3x' else 1
+    factor = 6 if speed == '6x' else 1
     timeout = int((dur / factor + 40) * 50)
     png = stem + '.png'
     txt = os.path.join(outdir, stem + '.txt')
     args = [SIM, '--romdir', ROMS, '--quiet', '--timeout', str(timeout)]
-    if speed != '3x':
+    if speed != '6x':
         args += ['--do', 'speed:normal']
     if f['basic']:
         args += ['--do', 'pac:' + BASIC, '--do', 'wait:READY', '--do', 'tape:' + path, '--do', 'type:CLOAD\\n',
@@ -92,7 +92,7 @@ def main():
     a = sys.argv[1:]
     if len(a) < 2:
         print(__doc__); return
-    jobs, speed = 8, '3x'
+    jobs, speed = 8, '6x'
     if '-j' in a:
         i = a.index('-j'); jobs = int(a[i + 1]); del a[i:i + 2]
     if '--speed' in a:

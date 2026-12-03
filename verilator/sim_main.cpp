@@ -16,10 +16,10 @@
 //   diskboot:FILE      OSD Load DiskBoot (index 4) disk:N:FILE mount FILE as drive N (0-3)
 //   play:FILE.wav      play a WAV into the cassette input (UART_RXD) in real time; playend waits for its end
 //   goif:ADDR          if the monitor prompt is the last thing on the screen, type GO ADDR
-//   tapeend            run until the deck has played and stopped; speed:normal|3x; rewind
+//   tapeend            run until the deck has played and stopped; speed:normal|6x; rewind
 //   reset              OSD Reset
 //   pc                 print the CPU PC
-//   peek:ADDR:LEN      hex dump main RAM
+//   peek:ADDR:LEN      hex dump main RAM (ADDR may be IY+d)
 // The run fails (exit 2) when an action times out (--timeout frames per action, default 600).
 #include "Vsim_top.h"
 #include "verilated.h"
@@ -288,6 +288,14 @@ static void play_load(const std::string& p) {
   printf("[%6d] play %s: %zu samples at %u Hz (%.1f s)\n", frame, p.c_str(), n, rate, n / (double)rate);
 }
 
+static long trace_m1 = 0; static int m1_prev = 1; static bool trace_m1_all = false;   // --trace-m1 N: the first N opcode fetches once turbo is on (--trace-m1-all: from reset)
+static void m1_trace() {
+  int m1 = top->cpu_m1_n || top->cpu_rd_n;
+  if (!m1 && m1_prev && (top->turbo || trace_m1_all) && trace_m1 > 0) {
+    printf("M1 %04X\n", top->cpu_addr); trace_m1--;
+  }
+  m1_prev = m1;
+}
 static bool trace_io = false; static int io_prev = 0;
 static void io_trace() {   // one line per I/O cycle (IORQ low with RD or WR, not interrupt acknowledge)
   int cur = !top->cpu_iorq_n && top->cpu_m1_n && (!top->cpu_rd_n || !top->cpu_wr_n);
@@ -351,6 +359,7 @@ static void tick() {
   cycles++;
   if (!c12 && top->clk12) {
     if (trace_io) io_trace();
+    if (trace_m1) m1_trace();
     video_pixel();
     if (wavf) {
       audio_acc += 48000.0;
@@ -380,6 +389,7 @@ static void usage() {
          "  --audio FILE.wav   capture audio\n"
          "  --sd-log           log SD block requests\n"
          "  --trace-io         log I/O port writes\n"
+         "  --trace-m1 N       log the first N opcode fetches while turbo is on (--trace-m1-all N: from reset)\n"
          "  --quiet\n"
          "  --do ACTION        see the top of sim_main.cpp\n");
 }
@@ -403,6 +413,7 @@ int main(int argc, char** argv) {
     else if (a == "--audio") audio = next();
     else if (a == "--sd-log") sd_log = true;
     else if (a == "--trace-io") trace_io = true;
+    else if ((a == "--trace-m1" || a == "--trace-m1-all") && i + 1 < argc) { trace_m1_all = a == "--trace-m1-all"; trace_m1 = atol(argv[++i]); }
     else if (a == "--quiet") quiet = true;
     else if (a == "--do") actions.push_back(next());
     else { fprintf(stderr, "unknown option %s\n", a.c_str()); usage(); return 1; }
@@ -485,7 +496,7 @@ int main(int argc, char** argv) {
     } else if (act == "tapestat") {
       printf("tape size %u wav %d valid %d deck %d motor %d moving %d turbo %d file_pos %u wav_pos %u\n", top->tape_size, top->is_wav, top->wav_valid,
              top->deck_play, top->motor, top->tape_moving, top->turbo, top->file_pos, top->wav_pos);
-    } else if (act == "speed") {        // tape speed: 3x (default) or normal
+    } else if (act == "speed") {        // tape speed: 6x (default) or normal
       if (arg == "normal") top->status |= 1u << 9; else top->status &= ~(1u << 9);
     } else if (act == "rewind") {
       top->status |= 1u << 10; for (int i = 0; i < 100; i++) tick(); top->status &= ~(1u << 10);
@@ -497,7 +508,10 @@ int main(int argc, char** argv) {
       top->status |= 1; for (int i = 0; i < 1000; i++) tick(); top->status &= ~1u;
     } else if (act == "pc") printf("PC=%04X\n", top->cpu_pc);
     else if (act == "peek") {
-      unsigned a = strtoul(arg.c_str(), nullptr, 16); unsigned n = strtoul(arg.substr(arg.find(':') + 1).c_str(), nullptr, 16);
+      // ADDR:LEN in hex; ADDR may be IY+d (the CPU's IY plus d)
+      unsigned a = arg.rfind("IY+", 0) == 0 ? (top->cpu_iy + strtoul(arg.c_str() + 3, nullptr, 16)) & 0xFFFF
+                                            : strtoul(arg.c_str(), nullptr, 16);
+      unsigned n = strtoul(arg.substr(arg.find(':') + 1).c_str(), nullptr, 16);
       for (unsigned i = 0; i < n; i++) {
         if (i % 16 == 0) printf("%s%04X:", i ? "\n" : "", a + i);
         top->ram_raddr = a + i; top->eval(); printf(" %02X", top->ram_rdata);
