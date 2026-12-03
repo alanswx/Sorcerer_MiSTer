@@ -1,5 +1,34 @@
 # Hardware tests
 
+## 2026-12-02 (3), keyboard: PC and Sorcerer layouts, MiSTer 126
+
+Core: `releases/Sorcerer_20261202.rbf` (md5 4b8be748eb6ebada7eb377b9d4edf9f8), build sorc_20261202_2110: timing met
+(setup +0.060 ns on the HDMI clock, hold +0.246 ns), 29% of the logic. Changes since (2): OSD
+Input page (Keyboard PC/Sorcerer, Swap Alt/Win keys), Backspace = Shift + `_ RUB`, Caps Lock
+LED, MAME F-key aliases, key strobe fix, 41 ms minimum key hold. Screenshots
+`hwtest_20261202/kb_*`.
+
+| # | test | result |
+|---|---|---|
+| 1 | Keyboard PC, BASIC: `A=5:B=2+3*A:PRINT "A=";A;"B=";B,(A-B)/2` | OK: `A= 5 B= 17 -6` |
+| 2 | Every remapped symbol: `PRINT "_~^&()=+:*"` | OK, with Shift Lock on and off (`kb_pc_caps.png`, `kb_pc_taps.png`) |
+| 3 | Backspace from the virtual keyboard and from the remote API (4 times) | OK: `PRINT 1X`, Backspace, `0` prints 10 |
+| 4 | Remote API taps of `-` `=` `;` `1` `0` | OK (`kb_pc_taps.png`) |
+
+`@` in BASIC cancels the line (Microsoft BASIC's line editor; the same in Sorcerer mode and MAME),
+so it cannot be typed inside a BASIC line.
+
+Not checked: the Caps Lock LED (the test keyboard is virtual: needs a real keyboard), Swap
+Alt/Win, Keyboard Sorcerer on hardware (simulator only).
+
+Bugs found and fixed:
+- the key strobe toggled and the keyboard took it as a level, so every other key event waited
+  for the next one; it is one pulse per event now;
+- a forced Shift that came with its key could miss the monitor's scan: it now leads the key by
+  10 ms and stays 10 ms after it;
+- the remote API presses and lets go of a key almost together and the monitor missed it (even
+  an unshifted `1`, one time in two): every key is held at least 41 ms.
+
 ## 2026-12-02 (2), 6x turbo and the video standard, MiSTer 126
 
 Core: `releases/Sorcerer_20261202.rbf` (md5 539d8d9a85195225ba7b2ab61acdcbe0), seed 3: timing
