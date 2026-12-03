@@ -244,7 +244,7 @@ static void hps_cycle() {   // once per clk_sys, before the rising edge
     } else if (dl_phase > 0) dl_phase--;
   }
 
-  if (mount_pulse) { top->img_mounted = mount_mask; if (--mount_pulse == 0) { top->img_mounted = 0; } }
+  if (mount_pulse) { top->img_mounted = mount_mask; if (--mount_pulse == 0) { top->img_mounted = 0; mount_mask = 0; } }
 
   top->sd_buff_wr = 0;
   switch (sd_state) {
@@ -529,7 +529,7 @@ int main(int argc, char** argv) {
     } else if (act == "disk") {
       int n = atoi(arg.c_str()); std::string p = arg.substr(arg.find(':') + 1);
       disk[n] = read_file(p); disk_path[n] = p;
-      top->img_size = disk[n].size(); mount_mask = 1 << n; mount_pulse = 4;
+      top->img_size = disk[n].size(); mount_mask |= 1 << n; mount_pulse = 4;
     } else if (act == "reset") {
       top->status |= 1; for (int i = 0; i < 1000; i++) tick(); top->status &= ~1u;
     } else if (act == "pc") printf("PC=%04X\n", top->cpu_pc);

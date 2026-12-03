@@ -93,10 +93,18 @@ The controller is at `BE00-BE03`; DiskBoot maps over `BC00-BFFF`. Micropolis dis
 
 ### DreamDisk
 
-Machine > FDC: `DreamDisk`. WD2793-compatible ports at `44h-47h`, the DreamDisk latch at
-`48h-4Bh`; 1024-byte sectors, read and write. DreamDisk needs its own monitor ROM (MAME
-`sorcerera`) and disk images from the Microbee Technology archive; it has not been tested with
-them in this version.
+1. Machine > FDC: `DreamDisk` (WD2793-compatible ports `44h-47h`, the DreamDisk latch at
+   `48h-4Bh`; 1024-byte sectors, read and write).
+2. Load ROM: the SCUAMON64 3.4 monitor, `scua34.1e` from the MAME `sorcerera` set (4 KB,
+   CRC 7ff21d97). It replaces the monitor until the core is reloaded; the character ROM stays.
+3. Disk A: a DreamDisk `.dsk` (CPCEMU format, 80 tracks, 2 sides, 5 x 1024-byte sectors, 800 KB),
+   such as the Microbee Technology archive's `sorcerer_dreamdisk_master.dsk`. The monitor boots it
+   by itself into Dreamdisk 48k ZCPR 1.6.
+
+Writes go back to the image on the SD card. The BIOS on the distribution disks maps every drive
+letter to drive 0 until `CONFIG.COM` assigns logical drives B-D to physical drives 1-3 (and is
+saved to the disk), as on the real machine and in MAME. The Digitrio controller (MAME
+`sorcererb`, `sorcerer_digitrio_master_80t.dsk`) is not emulated.
 
 ## Keyboard
 

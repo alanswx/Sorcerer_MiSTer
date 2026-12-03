@@ -1,5 +1,27 @@
 # Hardware tests
 
+## 2026-12-02 (4), DreamDisk, MiSTer 126
+
+Core: the release of (3). FDC DreamDisk (CFG byte 0 = 40h), Load ROM = SCUAMON64 3.4
+(`scuamon64_v34_dreamdisk.rom`, CRC 7ff21d97 = MAME `scua34.1e`), disks from the Microbee
+Technology archive (md5s match the archive's). Screenshots `hwtest_20261202/dd_*`.
+
+| # | test | result |
+|---|---|---|
+| 1 | Boot `sorcerer_dreamdisk_master.dsk` | OK: boots by itself into ZCPR, START.SUB lists 70 files (`dd1.png`) |
+| 2 | Write: `SAVE 4 ZTEST.COM` on a copy, then reload the core | OK: `ZTEST.COM` there after the reload, 71 files (`dd_w1/w2.png`); the image on the SD card changed in sector data only, track headers intact |
+| 3 | `sorcerer_dreamdisk_games_01.dsk`: `CHOMP` | OK (`dd_chomp.png`) |
+| 4 | `sorcerer_dreamdisk_adventure_games_01.dsk`: `MURDER` | OK (`dd_murder.png`) |
+| 5 | `sorcerer_dreamdisk_music.dsk`: `JUKE`, load ODE from disk, play | OK: Piano Player animates (`dd_juke.png`); in the simulator the music goes out of port FF (the DAC) and the audio has signal. Not listened to |
+
+Drive B-D: the distribution BIOS maps every drive letter to drive 0 until CONFIG.COM is run (the
+same in MAME; see the README), so drives 1-3 were not tested on hardware. The simulator showed
+`OUT 48,9E` (drive 0) for `B:`. `sorcerer_util3` boots in the simulator; the Digitrio disk does
+not (a different controller, not emulated).
+
+Simulator bug fixed: two `disk:` actions in a row lost the first mount (`mount_mask` was
+overwritten), so drive A looked empty when B was mounted too.
+
 ## 2026-12-02 (3), keyboard: PC and Sorcerer layouts, MiSTer 126
 
 Core: `releases/Sorcerer_20261202.rbf` (md5 4b8be748eb6ebada7eb377b9d4edf9f8), build sorc_20261202_2110: timing met
