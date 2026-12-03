@@ -132,6 +132,7 @@ struct Key { uint8_t code; bool ext, press; int gap; };
 static std::deque<Key> keyq;
 static int key_wait = 0, ps2_toggle = 0;
 
+static bool key_tap = false;        // --tap: each key let go at once, as the remote API does
 static bool kbd_sorcerer = false;   // --kbd sorcerer: OSD Keyboard Sorcerer (positional); default PC
 // the PC keystroke (PS/2 set 2) for a character, as someone at a US PC keyboard types it (OSD
 // Keyboard PC), or with --kbd sorcerer the key in the Sorcerer's place (MAME's matrix)
@@ -190,12 +191,13 @@ static void queue_text(const std::string& t) {
       else if (e == 'e') { keyq.push_back({0x76, false, true, KEY_HOLD}); keyq.push_back({0x76, false, false, KEY_GAP}); continue; }
       else if (e == 'c') { keyq.push_back({0x58, false, true, KEY_HOLD}); keyq.push_back({0x58, false, false, KEY_GAP}); continue; }   // \c: Caps Lock (Shift Lock)
       else if (e == 'b') { keyq.push_back({0x66, false, true, KEY_HOLD}); keyq.push_back({0x66, false, false, KEY_GAP}); continue; }   // \b: Backspace
+      else if (e == 'B') { keyq.push_back({0x66, false, true, 0}); keyq.push_back({0x66, false, false, KEY_GAP}); continue; }   // \B: Backspace tapped in no time (remote API)
       else if (e == 's') { keyq.push_back({0x71, true, true, KEY_HOLD}); keyq.push_back({0x71, true, false, KEY_GAP}); continue; }
       else c = e;
     }
     if (!char_code(c, code, shift, ext)) { fprintf(stderr, "cannot type '%c'\n", c); continue; }
-    if (shift) keyq.push_back({0x12, false, true, 0});
-    keyq.push_back({code, ext, true, KEY_HOLD});
+    if (shift) keyq.push_back({0x12, false, true, KEY_HOLD});   // as tools/mister_type.py: Shift, key, let go, Shift up
+    keyq.push_back({code, ext, true, key_tap ? 0 : KEY_HOLD});
     keyq.push_back({code, ext, false, shift ? KEY_HOLD : 0});   // a person lets go of Shift after the key
     if (shift) keyq.push_back({0x12, false, false, 0});
     keyq.back().gap = (c == '\n') ? 20 : KEY_GAP;
@@ -406,6 +408,7 @@ static void usage() {
          "  --mem 56|48|32     memory map (default 56)\n"
          "  --ntsc             60 Hz timing\n"
          "  --kbd pc|sorcerer  OSD Keyboard (default pc); type: actions type as on that layout\n"
+         "  --tap              type: keys are let go at once, as the MiSTer remote API sends them\n"
          "  --timeout N        frames per action before failing (default 600)\n"
          "  --audio FILE.wav   capture audio\n"
          "  --sd-log           log SD block requests\n"
@@ -430,6 +433,7 @@ int main(int argc, char** argv) {
     else if (a == "--fdc") { std::string s = next(); fdc = s == "mp" ? 1 : s == "dd" ? 2 : 0; }
     else if (a == "--mem") { std::string s = next(); mem = s == "48" ? 1 : s == "32" ? 2 : 0; }
     else if (a == "--ntsc") ntsc = true;
+    else if (a == "--tap") key_tap = true;
     else if (a == "--kbd") kbd_sorcerer = next() == "sorcerer";
     else if (a == "--timeout") timeout = atoi(next().c_str());
     else if (a == "--audio") audio = next();

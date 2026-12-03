@@ -246,18 +246,37 @@ wire  [8:0] key_raw = ps2_key[8:0];
 wire  [8:0] key_sw  = !status[19]       ? key_raw :
                       key_raw == 9'h011 ? 9'h11F : key_raw == 9'h11F ? 9'h011 :
                       key_raw == 9'h111 ? 9'h127 : key_raw == 9'h127 ? 9'h111 : key_raw;
-assign key_extended = key_sw[8];
-assign key_pressed  = ps2_key[9];
-assign key_code     = key_sw[7:0];
-
-// One clk12 pulse per key event (ps2_key[10] toggles once per event). It used to toggle, and the
-// keyboard took it as a level: it applied the newest event over and over while it was 1 and
-// ignored events while it was 0, so every other event (often a release) waited for the next one.
+// Key events go through a small queue that gives every key at least 41 ms down: the monitor
+// scans the keyboard every few ms, and a key pressed and let go in less than a scan is lost.
+// Remote keyboards (the MiSTer remote API, phone apps) send a tap's press and release almost
+// together; a person's keys are down longer, so their typing never waits here. A release waits
+// only if it is for the last key pressed and that press is under 41 ms old; the events behind
+// it wait with it, so the order holds. One clk12 pulse on key_strobe per event.
+reg   [9:0] kq[8];                     // {pressed, extended, code}
+reg   [2:0] kq_w = 0, kq_r = 0;
+reg   [9:0] kev = 0;
+reg   [8:0] kq_last = 0;               // the last key pressed out of the queue
+reg  [18:0] kq_since = 0;              // clk12 since then, up to 2^19 - 1 (41.5 ms)
+wire  [9:0] kq_head = kq[kq_r];
 always @(posedge clk12) begin
     reg old_state;
     old_state <= ps2_key[10];
-    key_strobe <= old_state != ps2_key[10];
+    if (old_state != ps2_key[10]) begin
+        kq[kq_w] <= {ps2_key[9], key_sw};
+        kq_w <= kq_w + 1'd1;
+    end
+    if (~&kq_since) kq_since <= kq_since + 1'd1;
+    key_strobe <= 0;
+    if (kq_r != kq_w && !key_strobe && (kq_head[9] || kq_head[8:0] != kq_last || &kq_since)) begin
+        kev <= kq_head;
+        key_strobe <= 1;
+        kq_r <= kq_r + 1'd1;
+        if (kq_head[9]) begin kq_last <= kq_head[8:0]; kq_since <= 0; end
+    end
 end
+assign key_pressed  = kev[9];
+assign key_extended = kev[8];
+assign key_code     = kev[7:0];
 
 wire        uart_en = 1'b0;
 

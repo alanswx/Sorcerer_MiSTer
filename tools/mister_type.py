@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Type text on a MiSTer through a virtual USB keyboard (/dev/uinput), run on the MiSTer itself.
 
-  python3 mister_type.py 'LO\\n'        capitals and shifted characters are typed with Shift held;
+  python3 mister_type.py 'LO\\n'        \\n Return, \\b Backspace; capitals and shifted characters are typed with Shift held;
                                        punctuation as on a US PC keyboard
   python3 mister_type.py --key 88       one key by Linux keycode (88 = F12)
 
@@ -64,8 +64,10 @@ def main():
         if a and a[0] == '--key':
             tap(fd, int(a[1]))
         else:
-            for c in ' '.join(a).replace('\\n', '\n'):
-                if c.isalpha() and c.isupper():
+            for c in ' '.join(a).replace('\\n', '\n').replace('\\b', '\b'):
+                if c == '\b':
+                    tap(fd, 14)                         # Backspace
+                elif c.isalpha() and c.isupper():
                     tap(fd, KEYS[c.lower()], True)
                 elif c in PUNCT:
                     tap(fd, PUNCT[c][0], bool(PUNCT[c][1]))
