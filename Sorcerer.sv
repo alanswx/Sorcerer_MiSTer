@@ -127,12 +127,15 @@ wire [7:0]  sd_buff_dout;
 wire [7:0]  sd_buff_din[4];
 wire        sd_buff_wr;
 
-localparam [15:0] IOCTL_ROM      = 16'd0;
-localparam [15:0] IOCTL_QUICK    = 16'd1;
-localparam [15:0] IOCTL_TAPE     = 16'd2;
-localparam [15:0] IOCTL_PAC      = 16'd3;
-localparam [15:0] IOCTL_DISKBOOT = 16'd4;
-localparam [15:0] IOCTL_MONITOR  = 16'd5;
+// Main sends the F row's number in ioctl_index[5:0] and which of the row's extensions the file
+// has in [15:6] (a .WAV on "F2,TA*WAV" is 2 + (1 << 6)): compare the row number only
+wire  [5:0] ioctl_slot = ioctl_index[5:0];
+localparam [5:0] IOCTL_ROM      = 6'd0;
+localparam  [5:0] IOCTL_QUICK    = 6'd1;
+localparam  [5:0] IOCTL_TAPE     = 6'd2;
+localparam  [5:0] IOCTL_PAC      = 6'd3;
+localparam  [5:0] IOCTL_DISKBOOT = 6'd4;
+localparam  [5:0] IOCTL_MONITOR  = 6'd5;
 
 wire [21:0] gamma_bus;
 wire forced_scandoubler;
@@ -157,7 +160,7 @@ wire [15:0] ram_top_exclusive = memory_mode == 2'd1 ? 16'hC000 :
 wire        osd_dd = status[6:5] == 2'd2, osd_mp = status[6:5] == 2'd1;
 wire [15:0] status_menumask = {12'd0, !osd_mp, !osd_dd, !osd_dd && !osd_mp, pending};
 
-assign ioctl_wait = (ioctl_download && (ioctl_index == IOCTL_QUICK) && quick_clear_busy) || tape_wait;
+assign ioctl_wait = (ioctl_download && (ioctl_slot == IOCTL_QUICK) && quick_clear_busy) || tape_wait;
 
 hps_io #(.CONF_STR(CONF_STR), .VDNUM(4)) hps_io
 (
@@ -274,7 +277,7 @@ always @(posedge clk_sys) begin
         rom_loaded <= 1;
         // A new PAC, monitor or DiskBoot ROM changes the memory map under the running
         // program (DiskBoot maps BC00-BFFF over the stack the monitor put at BD90), so reset.
-        if (ioctl_index == IOCTL_PAC || ioctl_index == IOCTL_MONITOR || ioctl_index == IOCTL_DISKBOOT) pac_reset_cnt <= 4'hF;
+        if (ioctl_slot == IOCTL_PAC || ioctl_slot == IOCTL_MONITOR || ioctl_slot == IOCTL_DISKBOOT) pac_reset_cnt <= 4'hF;
     end else if (pac_reset_cnt) begin
         pac_reset_cnt <= pac_reset_cnt - 1'd1;
     end
@@ -483,7 +486,7 @@ assign LED_POWER = 0;
 // read at each motor start): the CPU, its UART clocks and the tape run 3x while the deck plays
 // (tape-standard.md).
 
-wire tape_dl = ioctl_download && ioctl_index == IOCTL_TAPE;
+wire tape_dl = ioctl_download && ioctl_slot == IOCTL_TAPE;
 reg  tape_dl_d = 0;
 always @(posedge clk_sys) tape_dl_d <= tape_dl;
 wire tape_rewind = tape_dl || tape_dl_d || status[10];   // also the cycle after the download, with the size known
@@ -659,15 +662,15 @@ sorcerer sorcerer (
 	.UART_TX(uart_tx),
 
 	.DL(ioctl_download),
-	.DL_WAIT((ioctl_download && ioctl_index != IOCTL_DISKBOOT && ioctl_index != IOCTL_TAPE) || quick_clear_busy),
+	.DL_WAIT((ioctl_download && ioctl_slot != IOCTL_DISKBOOT && ioctl_slot != IOCTL_TAPE) || quick_clear_busy),
 	.DL_CLK(clk_sys),
 	.DL_ADDR(ioctl_addr[15:0]),
 	.DL_DATA(ioctl_dout),
 	.DL_WE(ioctl_wr),
-	.DL_ROM(ioctl_index == IOCTL_ROM || ioctl_index == IOCTL_MONITOR),
-	.DL_QUICK(ioctl_index == IOCTL_QUICK),
-	.DL_PAC(ioctl_index == IOCTL_PAC),
-	.DL_DISKBOOT(ioctl_index == IOCTL_DISKBOOT),
+	.DL_ROM(ioctl_slot == IOCTL_ROM || ioctl_slot == IOCTL_MONITOR),
+	.DL_QUICK(ioctl_slot == IOCTL_QUICK),
+	.DL_PAC(ioctl_slot == IOCTL_PAC),
+	.DL_DISKBOOT(ioctl_slot == IOCTL_DISKBOOT),
 	.DL_CLEAR_BUSY(quick_clear_busy),
 	.DISKBOOT_READY(diskboot_ready),
 	.TAPE_RX_ACTIVE(file_loaded),

@@ -310,14 +310,16 @@ static FILE* cass_log = nullptr; static int cass_prev = -1;
 // DDR3: 64-bit words, reads answered after a few cycles
 static std::vector<uint64_t> ddr(1 << 22);   // 32 MB
 static int ddr_rd_wait = 0; static uint32_t ddr_rd_addr = 0;
+static bool ddr_rough = getenv("DDR_ROUGH") != nullptr;   // random BUSY and longer, varying read latency
 static void ddr_cycle() {
   top->ddram_dout_ready = 0;
   if (ddr_rd_wait && --ddr_rd_wait == 0) { top->ddram_dout = ddr[ddr_rd_addr & (ddr.size() - 1)]; top->ddram_dout_ready = 1; }
+  if (ddr_rough) { top->ddram_busy = (rand() % 100) < 40; if (top->ddram_busy) return; }
   if (top->ddram_we) {
     uint64_t& w = ddr[top->ddram_addr & (ddr.size() - 1)];
     for (int b = 0; b < 8; b++) if ((top->ddram_be >> b) & 1) w = (w & ~(0xFFull << (8 * b))) | (top->ddram_din & (0xFFull << (8 * b)));
   }
-  if (top->ddram_rd) { ddr_rd_addr = top->ddram_addr; ddr_rd_wait = 12; }
+  if (top->ddram_rd) { ddr_rd_addr = top->ddram_addr; ddr_rd_wait = ddr_rough ? 20 + rand() % 60 : 12; }
 }
 
 static void tick() {
@@ -451,6 +453,11 @@ int main(int argc, char** argv) {
     } else if (act == "screen") printf("%s", screen_text().c_str());
     else if (act == "bin" || act == "tape" || act == "pac" || act == "mon" || act == "diskboot") {
       int idx = act == "bin" ? 1 : act == "tape" ? 2 : act == "pac" ? 3 : act == "diskboot" ? 4 : 5;
+      // as Main: ioctl_index[15:6] = which of the F row's extensions the file has
+      // (F2 "TA*WAV": .tape 0, .wav 1; F3 "ROMBIN": .rom 0, .bin 1)
+      std::string ext = arg.size() > 4 ? arg.substr(arg.size() - 4) : "";
+      for (auto& ch : ext) ch = tolower(ch);
+      if ((idx == 2 && ext == ".wav") || (idx == 3 && ext == ".bin")) idx |= 1 << 6;
       dlq.push_back({idx, read_file(arg)});
       while (!dlq.empty()) run_frame();
     } else if (act == "play") {
