@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Type text on a MiSTer through a virtual USB keyboard (/dev/uinput), run on the MiSTer itself.
 
-  python3 mister_type.py 'LO\\n'        capitals and shifted characters are typed with Shift held
+  python3 mister_type.py 'LO\\n'        capitals and shifted characters are typed with Shift held;
+                                       punctuation follows the Sorcerer keyboard layout
   python3 mister_type.py --key 88       one key by Linux keycode (88 = F12)
 
 Unlike a remote API that sends Shift and the key within a few milliseconds, Shift is held down
@@ -19,9 +20,15 @@ KEYS = {c: k for c, k in zip('1234567890', [2, 3, 4, 5, 6, 7, 8, 9, 10, 11])}
 KEYS.update({c: k for c, k in zip('qwertyuiop', range(16, 26))})
 KEYS.update({c: k for c, k in zip('asdfghjkl', range(30, 39))})
 KEYS.update({c: k for c, k in zip('zxcvbnm', range(44, 51))})
-KEYS.update({' ': 57, '\n': 28, '-': 12, '=': 13, ';': 39, "'": 40, ',': 51, '.': 52, '/': 53})
-SHIFTED = {'"': "'", ':': ';', '+': '=', '<': ',', '>': '.', '?': '/', '*': '8', '(': '9', ')': '0',
-           '!': '1', '#': '3', '$': '4', '%': '5', '&': '7'}
+KEYS.update({' ': 57, '\n': 28})
+# punctuation on the Sorcerer keyboard as the core maps it by position (rtl/sorcerer.v; the same
+# table as verilator/sim_main.cpp char_code): (Linux keycode, shift)
+PUNCT = {',': (51, 0), '<': (51, 1), '.': (52, 0), '>': (52, 1), '/': (53, 0), '?': (53, 1),
+         ';': (39, 0), '+': (39, 1), ':': (41, 0), '*': (41, 1), '@': (40, 0), '`': (40, 1),
+         '[': (26, 0), '{': (26, 1), ']': (27, 0), '}': (27, 1), '\\': (43, 0), '|': (43, 1),
+         '-': (12, 0), '=': (12, 1), '^': (13, 0), '~': (13, 1), '_': (14, 0),
+         '!': (2, 1), '"': (3, 1), '#': (4, 1), '$': (5, 1), '%': (6, 1), '&': (7, 1), "'": (8, 1),
+         '(': (9, 1), ')': (10, 1)}
 EVENT = struct.Struct('llHHi')          # struct input_event on 32-bit ARM
 
 
@@ -62,8 +69,8 @@ def main():
             for c in ' '.join(a).replace('\\n', '\n'):
                 if c.isalpha() and c.isupper():
                     tap(fd, KEYS[c.lower()], True)
-                elif c in SHIFTED:
-                    tap(fd, KEYS[SHIFTED[c]], True)
+                elif c in PUNCT:
+                    tap(fd, PUNCT[c][0], bool(PUNCT[c][1]))
                 else:
                     tap(fd, KEYS[c])
         time.sleep(0.3)

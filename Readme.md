@@ -1,65 +1,108 @@
 # Exidy Sorcerer core for MiSTer
 
-This is the MiSTer core of the Exidy Sorcerer computer.
+The Exidy Sorcerer (1978): Z80 at 2.1 MHz, 64x30 text screen with a programmable character set,
+ROM PACs, cassette at 300 or 1200 baud, and optional Micropolis or DreamDisk disk controllers.
 
-- Thanks to gyurco for the original MiST core, on which this was ported
+## Credits
 
-## Usage
+- **gyurco**: the original Exidy Sorcerer core for MiST, which this is ported from.
+- **JasonA (JasonA-dev)**: the MiSTer port.
+- **PaulSpek**: the DreamDisk and Micropolis disk controllers, DiskBoot, memory sizes, PAC and
+  MAME BIN loading, audio and video fixes, and the line-in tape input.
+- **MAME** (Robbbert and the MAME team): the reference for the hardware, the keyboard matrix and
+  the tape format.
+- The `.TAPE` image format comes from the JSorcerer emulator.
 
-The core starts with the DreamDisk controller enabled and a 56K memory map. The OSD `Hardware` page can select:
+## Getting started
 
-- `FDC`: `DreamDisk`, `Micropolis`, or `None`
-- `Memory`: `56K`, `48K`, or `32K`
+Put the monitor and character ROMs in `games/Sorcerer/boot.rom`: from the MAME `sorcerer` set,
+`exmo1-1` + `exmo1-2` (monitor, 4 KB), `exchr-1` (characters, 1 KB) and `bruce` (32 bytes),
+joined in that order (5152 bytes), e.g.
+`cat exmo1-1.dat exmo1-2.dat exchr-1.dat bruce.dat > boot.rom`. The core starts in the monitor
+(`>` prompt).
 
-DreamDisk is the default disk controller. Select `None` for cassette/PAC software that expects no disk hardware, or a smaller memory map for software that depends on the original memory layout.
+## OSD
 
-### Video Timing
+```
+Tape                   .TAPE or .WAV
+Load PAC               ROM PAC image (.ROM, .BIN), resets
+Load BIN               MAME quickload (.BIN)
+Disk A ... Disk D      disk images (greyed when the FDC doesn't have that drive)
+Load ROM               another monitor for this session (4 KB), resets
+Memory                 56K, 48K, 32K
+Machine >              FDC (None, Micropolis, DreamDisk), Tape speed (3x, Normal),
+                       Unload PAC, Rewind tape
+Video >                TV Mode (PAL, NTSC), Aspect ratio, Tape overlay (On, Off)
+Audio >                Tape audio (Off, On)
+Advanced >             DiskBoot ROM (Micropolis boot ROM, remembered)
+Changes pending        shown while FDC or Memory differ from the running machine
+Apply and reset
+```
 
-The OSD `TV Mode` option selects PAL or NTSC timing. PAL is the default.
+FDC and Memory take effect at **Apply and reset**; everything else acts at once.
 
-### Software Loading
+## Tape
 
-The OSD exposes these software loading options:
+Pick the tape in `Tape`, then load as on the real machine: `LO` in the monitor (machine code),
+`CLOAD` in BASIC. The cassette motor relays start and stop the tape, which carries on from where
+it stopped; `Rewind tape` or a new tape starts it over.
 
-- `Load BIN` loads MAME-style Sorcerer software `.bin` files.
-- `Load WAV` loads cassette WAV files by replaying decoded tape bytes through the Sorcerer UART.
-- `Load PAC` loads cartridge/PAC ROM images.
-- `Load Monitor` loads a replacement monitor ROM.
+- **WAV** recordings play into the cassette input and go through the Sorcerer's own data
+  separator and UART, so they load as they would from a cassette deck, at 300 or 1200 baud
+  (`SET T=1` in the monitor selects 300 baud).
+- **.TAPE** files (the byte stream, as in the Year-Based Collection and JSorcerer) are sent to the
+  UART at the baud rate the monitor has set, after 4 s of idle tone like a real recording has.
+- **Tape speed 3x** (the default) runs the CPU, its UART clock and the tape three times as fast
+  while the tape plays, and drops back to normal speed when the motor stops.
+- **Tape overlay** shows the tape position, its length (in real tape time) and `x3` in the
+  bottom-left corner while the tape plays.
+- A real cassette player can be connected to the line-in (ADC) of the I/O board; the core uses it
+  whenever it hears a signal and no WAV is playing.
 
-BASIC .bin programs need a BASIC PAC loaded first.
+`tools/sorc_tape.py` converts between WAV, `.TAPE` and MAME `.BIN`, and reports what is on a tape.
 
-For WAV loading, use the normal Sorcerer tape commands first, then select `Load WAV` from the OSD. Use `LOG` for monitor/machine-code tapes and `CLOAD` from BASIC for BASIC tapes. The loader auto-detects 300 and 1200 baud where possible. Some marginal 300 baud recordings may still fail to decode.
+## Disks
+
+### Micropolis CP/M
+
+1. Machine > FDC: `Micropolis`, Apply and reset.
+2. Advanced > `DiskBoot ROM`: `DiskBoot.dat` (remembered, so this is needed once).
+3. `Disk A`: a Micropolis image (77 tracks x 16 sectors x 270 bytes, 332640 bytes).
+4. In the monitor: `GO BC00`.
+
+The controller is at `BE00-BE03`; DiskBoot maps over `BC00-BFFF`. Micropolis disks are
+**read-only** for now: CP/M reports `RDAFTWR ERR` on a write.
 
 ### DreamDisk
 
-DreamDisk is available by default. Mount disk images with:
+Machine > FDC: `DreamDisk`. WD2793-compatible ports at `44h-47h`, the DreamDisk latch at
+`48h-4Bh`; 1024-byte sectors, read and write. DreamDisk needs its own monitor ROM (MAME
+`sorcerera`) and disk images from the Microbee Technology archive; it has not been tested with
+them in this version.
 
-- `Mount disk A`
-- `Mount disk B`
-- `Mount disk C`
-- `Mount disk D`
+## Keyboard
 
-The DreamDisk controller uses WD2793-compatible ports at `44h-47h` plus the DreamDisk control latch at `48h-4Bh`. DreamDisk images use 1024-byte sectors and support read and write sector operations.
+The PC keyboard maps to the Sorcerer keys by position. Differences from the PC legends:
 
-### Micropolis CP/M Disk Boot
+| PC key | Sorcerer |
+|---|---|
+| `` ` `` | `:` `*` |
+| `'` | `@` `` ` `` |
+| `=` | `^` `~` |
+| `-` / Shift `-` | `-` / `=` |
+| `;` / Shift `;` | `;` / `+` |
+| Shift 1-9 | `!` `"` `#` `$` `%` `&` `'` `(` `)` |
+| Backspace | `_` (rub out) |
+| Caps Lock | Shift Lock |
+| Left Alt / Right Alt | Graphic / Repeat |
+| Home, Tab, Esc, Delete | Clear, Skip, Sel, Stop |
+| Arrow keys | keypad 8, 4, 6, 2 (as in MAME) |
+| Num Lock | keypad `=` |
 
-CP/M boot support uses the external `DiskBoot.dat` file. It is intentionally loaded from the OSD and is not built into the FPGA bitstream.
+## Development
 
-To boot a Micropolis CP/M disk:
-
-1. Select `Micropolis` as the FDC hardware.
-2. Select `Load DiskBoot` and load `DiskBoot.dat`.
-3. Mount a disk image as disk A.
-4. Run `GO BC00` from the Sorcerer monitor.
-
-The Micropolis controller is mapped at `BE00-BE03`. `Load DiskBoot` is only available when Micropolis is selected.
-
-Disk image mount options are disabled when FDC hardware is set to `None`. Micropolis exposes only disk A and disk B; DreamDisk exposes disks A through D.
-
-### Audio
-
-The core drives mono audio to both left and right MiSTer audio channels.
-
-### Tape Loading
-
-The cassette input path is wired through the Sorcerer UART for OSD WAV loading.
+- `verilator/`: a simulator of the whole core (`make roms && make`), scripted with `--do`
+  actions: type, wait for text, load tapes/PACs/disks, screenshots. See `sim_main.cpp`.
+- `tools/sweep.py`: loads a corpus of tapes in the simulator and makes a contact sheet.
+- `tools/hw126.py`: drives the core on a MiSTer over ssh for hardware tests; `HWTEST.md` has
+  the results.
