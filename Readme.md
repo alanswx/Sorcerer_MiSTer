@@ -30,9 +30,10 @@ Load BIN               MAME quickload (.BIN)
 Disk A ... Disk D      disk images (greyed when the FDC doesn't have that drive)
 Load ROM               another monitor for this session (4 KB), resets
 Memory                 56K, 48K, 32K
-Machine >              FDC (None, Micropolis, DreamDisk), Tape speed (3x, Normal),
+Machine >              FDC (None, Micropolis, DreamDisk), Tape speed (6x, Normal),
                        Unload PAC, Rewind tape
-Video >                TV Mode (PAL, NTSC), Aspect ratio, Tape overlay (On, Off)
+Video >                TV Mode (PAL, NTSC), Aspect ratio, Scale, Scandoubler Fx,
+                       Tape overlay (On, Off)
 Audio >                Tape audio (Off, On)
 Advanced >             DiskBoot ROM (Micropolis boot ROM, remembered)
 Changes pending        shown while FDC or Memory differ from the running machine
@@ -52,14 +53,30 @@ it stopped; `Rewind tape` or a new tape starts it over.
   (`SET T=1` in the monitor selects 300 baud).
 - **.TAPE** files (the byte stream, as in the Year-Based Collection and JSorcerer) are sent to the
   UART at the baud rate the monitor has set, after 4 s of idle tone like a real recording has.
-- **Tape speed 3x** (the default) runs the CPU, its UART clock and the tape three times as fast
-  while the tape plays, and drops back to normal speed when the motor stops.
-- **Tape overlay** shows the tape position, its length (in real tape time) and `x3` in the
+- **Tape speed 6x** (the default) runs the CPU (12.6 MHz), its UART clock and the tape six times
+  as fast while the tape plays, and drops back to normal speed when the motor stops. A typical
+  game (1-2 minutes of tape) loads in 10-20 s; the longest tapes (7 minutes) in about 75 s.
+- **Tape overlay** shows the tape position, its length (in real tape time) and `x6` in the
   bottom-left corner while the tape plays.
 - A real cassette player can be connected to the line-in (ADC) of the I/O board; the core uses it
   whenever it hears a signal and no WAV is playing.
 
 `tools/sorc_tape.py` converts between WAV, `.TAPE` and MAME `.BIN`, and reports what is on a tape.
+
+## Video
+
+The Sorcerer draws 64 x 30 characters of 8 x 8 pixels: 512 x 240 at 12.64 MHz.
+
+- **Aspect ratio Original** is the picture's real shape on a TV, worked out from the pixel clock:
+  the 512 pixels take 40.5 us of the line, so the text area is almost square on a 60 Hz (NTSC)
+  set (1.04:1) and wider on a 50 Hz (PAL) set, where its 240 lines fill less of the screen
+  (1.24:1). It follows TV Mode.
+- **Scale**: Normal (the default) fills the screen height; V-Integer gives even lines (4x at
+  1080p).
+- **Scandoubler Fx**: HQ2x and CRT scanlines. On HDMI leave it at None for the largest integer
+  picture: the scaler then sees 480 lines instead of 240. A VGA monitor that needs 31 kHz gets the
+  scandoubler from MiSTer.ini `forced_scandoubler=1`.
+- **TV Mode** switches at the next frame; software timed for one runs at the other's speed.
 
 ## Disks
 

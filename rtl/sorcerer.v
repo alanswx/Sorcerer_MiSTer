@@ -144,6 +144,7 @@ reg         vsync = 0, hblank = 0;
 reg         ihb = 0, ihb_r = 0;
 
 wire        acpu;
+wire        vsteal;
 wire        write_n;
 wire        cs1;
 wire        cs2;
@@ -208,7 +209,7 @@ always @(posedge CLK12) begin
 			ihb <= hcnt[8];
 			ihb_r <= 0;
 		end
-		if (acpu) begin
+		if (vsteal) begin
 			ihb_r <= 1;
 			ihb <= 1;
 		end
@@ -216,11 +217,15 @@ always @(posedge CLK12) begin
 	if (~vcnt[5]) vsync <= 0;
 end
 
-assign      tb = acpu ? cpu_addr[11:0] : {dl[10], vcnt[7:3], hcnt[7:2]};
+// The CPU takes the video address (and blanks that character: "snow") when it accesses video
+// memory. In turbo only its writes do: reads have their own copies (below), and the monitor's
+// loader reads its workspace at F000 for every byte, which would snow the whole screen at 6x.
+assign      vsteal = acpu & (~TURBO | ~wr_n);
+assign      tb = vsteal ? cpu_addr[11:0] : {dl[10], vcnt[7:3], hcnt[7:2]};
 // The CPU's video memory selects and write strobe come from the same PROM without the register:
 // a 12.6 MHz (turbo) write lasts one CLK12, and a select one clock late would miss it. The
 // character generator's fetch (char_shift below) keeps the registered copy.
-wire  [7:0] rom_2b_c = rom_2b[{~acpu, tb[11:10], rd_n, wr_n}];
+wire  [7:0] rom_2b_c = rom_2b[{~acpu, acpu ? cpu_addr[11:10] : tb[11:10], rd_n, wr_n}];
 wire        cpu_cs1 = rom_2b_c[0], cpu_cs2 = rom_2b_c[1], cpu_cs3 = rom_2b_c[2], cpu_cs4 = rom_2b_c[3];
 wire        cpu_db1e = rom_2b_c[5];
 wire        quick_dl = DL_QUICK & DL;
@@ -228,7 +233,7 @@ wire        quick_mem_active;
 reg   [7:0] vram[2048];
 reg   [7:0] vram_dout = 0;
 reg  [10:3] dl_r = 0;
-assign      dl = acpu ? tb[9:0] : {dl_r, vcnt[2:0]};
+assign      dl = vsteal ? tb[9:0] : {dl_r, vcnt[2:0]};
 reg   [7:0] quick_wr;
 reg  [15:0] quick_addr;
 reg   [7:0] quick_data;
@@ -278,7 +283,7 @@ always @(posedge CLK12) begin
 	charram_q <= charram[dl[9:0]];
 	if ((!cpu_cs4 & !write_n) | (pcgsel & ~wr_n)) charram[dl[9:0]] <= cpu_dout;
 	if (cen6 & buffload) dl_r[10:3] <= vram_dout; //5d
-	if (cen6 & buffload & ~ihb & ~acpu)
+	if (cen6 & buffload & ~ihb & ~vsteal)
 		char_shift <= !cs3 ? charrom_q : charram_q;
 	else
 		char_shift <= {char_shift[6:0], 1'b0};
@@ -337,7 +342,7 @@ always @(posedge CLK12) begin : ROM
 	rom_dout <= rom[cpu_addr[11:0]];
 	diskboot_dout <= diskboot[cpu_addr[9:0]];
 	pac_dout <= pac[cpu_addr[12:0]];
-	rom_2b_q <= rom_2b[{~acpu, tb[11:10], rd_n, wr_n}];
+	rom_2b_q <= rom_2b[{~vsteal, tb[11:10], rd_n, wr_n}];
 end
 assign      cs1 = rom_2b_q[0] /* synthesis noprune */;
 assign      cs2 = rom_2b_q[1] /* synthesis noprune */;
