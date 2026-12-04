@@ -27,8 +27,7 @@ joined in that order (5152 bytes), e.g.
 Tape                   .TAPE or .WAV
 Load PAC               ROM PAC image (.ROM, .BIN), resets
 Load BIN               MAME quickload (.BIN)
-Disk A ... Disk D      disk images (greyed when the FDC doesn't have that drive)
-Load ROM               another monitor for this session (4 KB), resets
+Disk A ... Disk D      disk images (hidden when the FDC doesn't have that drive)
 Memory                 56K, 48K, 32K
 Machine >              FDC (None, Micropolis, DreamDisk), Tape speed (6x, Normal),
                        Unload PAC, Rewind tape
@@ -36,7 +35,8 @@ Video >                TV Mode (PAL, NTSC), Aspect ratio, Scale, Scandoubler Fx,
                        Tape overlay (On, Off)
 Input >                Keyboard (PC, Sorcerer), Swap Alt/Win keys (No, Yes)
 Audio >                Tape audio (Off, On)
-Advanced >             DiskBoot ROM (Micropolis boot ROM, remembered)
+Advanced >             Monitor ROM (another monitor, remembered), DiskBoot ROM (Micropolis
+                       boot ROM, remembered)
 Changes pending        shown while FDC or Memory differ from the running machine
 Apply and reset
 ```
@@ -58,7 +58,21 @@ it stopped; `Rewind tape` or a new tape starts it over.
   as fast while the tape plays, and drops back to normal speed when the motor stops. A typical
   game (1-2 minutes of tape) loads in 10-20 s; the longest tapes (7 minutes) in about 75 s.
 - **Tape overlay** shows the tape position, its length (in real tape time) and `x6` in the
-  bottom-left corner while the tape plays.
+  bottom-left corner while the tape plays. While the tape is stopped it shows what to type
+  next, read from the tape's own header (the first file on it):
+
+  | the tape | at its start | after it has loaded |
+  |---|---|---|
+  | BASIC (loads at 01D5, file type C2, or starts at C858 in the BASIC PAC) | `TYPE CLOAD ↵` | `TYPE RUN ↵`, until Return |
+  | a start address in the header | `TYPE LOG ↵` (loads it and starts it) | nothing |
+  | no start address | `TYPE LO ↵` | nothing |
+
+  A BASIC tape with no PAC plugged in adds `LOAD THE BASIC PAC` above it. A `.TAPE` file is
+  read as it loads into the core, so its hint is there at once; a WAV is read as it plays, so
+  it only gets the `RUN` hint. In the simulator these commands load and start every tape in
+  the test corpus (`tools/sweep.py --hint`). `Tape overlay` Off hides the hint too.
+- Mounting a tape says **Tape ready (rewound)** in the OSD, or **Tape format not supported**
+  for a `.TAPE` file with no tape header in it or a WAV the player can't read.
 - A real cassette player can be connected to the line-in (ADC) of the I/O board; the core uses it
   whenever it hears a signal and no WAV is playing.
 
@@ -95,8 +109,11 @@ The controller is at `BE00-BE03`; DiskBoot maps over `BC00-BFFF`. Micropolis dis
 
 1. Machine > FDC: `DreamDisk` (WD2793-compatible ports `44h-47h`, the DreamDisk latch at
    `48h-4Bh`; 1024-byte sectors, read and write).
-2. Load ROM: the SCUAMON64 3.4 monitor, `scua34.1e` from the MAME `sorcerera` set (4 KB,
-   CRC 7ff21d97). It replaces the monitor until the core is reloaded; the character ROM stays.
+2. Advanced > `Monitor ROM`: the SCUAMON64 3.4 monitor, `scua34.1e` from the MAME `sorcerera`
+   set (4 KB, CRC 7ff21d97; the file browser lists `.ROM` files, so copy it to a `.rom` name). It
+   replaces the standard monitor and is remembered, so it loads each time the core starts; the
+   character ROM stays. To go back to the standard monitor, clear the row (Backspace in the file
+   browser) and reload the core.
 3. Disk A: a DreamDisk `.dsk` (CPCEMU format, 80 tracks, 2 sides, 5 x 1024-byte sectors, 800 KB),
    such as the Microbee Technology archive's `sorcerer_dreamdisk_master.dsk`. The monitor boots it
    by itself into Dreamdisk 48k ZCPR 1.6.

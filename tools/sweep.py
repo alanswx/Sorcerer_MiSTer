@@ -75,6 +75,8 @@ def run(path, outdir, speed):
         res = 'TIMEOUT'
     elif 'ERROR' in load:
         res = 'LOADERR'
+    elif HINT and f['go'] and not f['basic']:      # LOG starts the program, which clears FOUND
+        res = 'NOTFOUND' if ('LOADING' in load or load.rstrip().endswith('>_')) else 'OK'
     elif 'FOUND' not in load and not f['basic']:
         res = 'NOTFOUND'
     else:
