@@ -1,5 +1,32 @@
 # Hardware tests
 
+## 2026-12-03 (5), tape hint, remembered Monitor ROM, OSD rows, MiSTer 192
+
+Core: `releases/Sorcerer_20261203.rbf` (md5 e0714d2c3482e152f3039f0670fbf952), seed 2: timing
+met (setup +0.481 ns on the HDMI clock), 29% of the logic. Changes since (4): next-step hint in
+the tape overlay, "Tape ready" / "Tape format not supported" message, Monitor ROM as a
+remembered row on the Advanced page, disk rows hidden (space kept) when the FDC does not use
+them. MiSTer 192 (10.0.2.192, Main of 2026-11-19; 126 was busy with another session), same
+`boot.rom` and media as (1)-(4). Screenshots `hwtest_20261203/`.
+
+| # | test | result |
+|---|---|---|
+| 1 | Chomp `.tape` mounted | OK: `TYPE LOG ↵` (`h_chomp_hint.png`); `LOG` loads and starts the game (`h_chomp_run.png`) |
+| 2 | 3-D Noughts and Crosses `.tape` (BASIC), no PAC | OK: `LOAD THE BASIC PAC` / `THEN TYPE CLOAD ↵` (`h_xo_nopac.png`) |
+| 3 | Same with the BASIC PAC | OK: `TYPE CLOAD ↵`, then `TYPE RUN ↵` once loaded, Return clears it, game runs (`h_xo_cload/run/game.png`) |
+| 4 | PAC + Wumpus WAV | OK: no hint before it plays (a WAV is read as it plays), `TYPE RUN ↵` after `CLOAD`, game runs (`h_w_*.png`) |
+| 5 | Monitor ROM remembered: `config/Sorcerer.f5` = the SCUAMON64 3.4 path, FDC DreamDisk, core loaded fresh with only the master disk | OK: boots into the DreamDisk master disk by itself (`dd_remembered.png`); with `.f5` deleted the standard monitor is back (`ovl_off.png`) |
+| 6 | Tape overlay Off, Chomp mounted | OK: no hint (`ovl_off.png`) |
+| 7 | Machine > Rewind tape after a full `LO` of Chomp | OK: `TYPE LOG ↵` again, `LOG` loads and runs it again (`rw2_*.png`) |
+| 8 | Machine > Unload PAC from BASIC | OK: back to the standard monitor (`pac_in/out.png`) |
+
+Rewind in the middle of a load (`rw_mid/after.png`): the monitor reports `TAPE CRC ERROR`, as a
+real deck rewound under it would; the tape has moved on by then, so no hint until a rewind with
+the deck stopped (the simulator shows `TYPE LOG ↵` after that).
+
+Not checked on hardware: the "Tape ready" message and the hidden disk rows (the OSD is not in
+Main's screenshots; the simulator shows the message request).
+
 ## 2026-12-02 (4), DreamDisk, MiSTer 126
 
 Core: the release of (3). FDC DreamDisk (CFG byte 0 = 40h), Load ROM = SCUAMON64 3.4
