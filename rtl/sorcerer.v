@@ -49,6 +49,7 @@ module sorcerer #(
 	input         KEY_PRESSED,
 	input         KEY_EXTENDED,
 	input   [7:0] KEY_CODE, // PS2 keycode
+	input         BS_CTRLH,       // Backspace types Ctrl+H (another monitor: SCUAMON's CP/M deletes with ^H, not Shift + RUB)
 	input         KBD_PC,         // OSD Keyboard: 1 PC (keys type their PC legends), 0 Sorcerer (by position)
 	output        UPCASE,
 
@@ -70,6 +71,8 @@ module sorcerer #(
 	input   [7:0] DL_DATA,
 	input         DL_WE,
 	input         DL_ROM,
+	input         DL_MON_ALT,     // boot1.rom: the DreamDisk monitor (SCUAMON64)
+	input         MON_ALT,        // run the monitor from it (DreamDisk, no Monitor ROM chosen)
 	input         DL_QUICK,
 	input         DL_PAC,
 	input         DL_DISKBOOT,
@@ -181,6 +184,7 @@ reg         rs232_sel = 0;
 reg         baud_sel = 0;
 reg   [1:0] motor_ctrl = 0;
 reg   [4:0] key_matrix[16];
+reg         kbd_ctl = 0;         // Ctrl forced on with it (Backspace as Ctrl+H)
 reg   [1:0] kbd_ovr = 0;         // Shift override of the last translated key still held: 0 none, 2 off, 3 on
 wire  [4:0] kbd_in;
 wire  [7:0] uart_dout;
@@ -330,6 +334,8 @@ assign      acpu = &{up8k, cpu_addr[12], ~mreq_n} /* synthesis keep */;
 assign      write_n = acpu ? rom_2b_c[7] : 1'b1;
 reg   [7:0] rom[4096];
 reg   [7:0] rom_dout = 0;
+reg   [7:0] rom_alt[4096];
+reg   [7:0] rom_alt_dout = 0;
 reg   [7:0] diskboot[1024];
 reg   [7:0] diskboot_dout = 0;
 reg         diskboot_loaded = 0;
@@ -347,6 +353,7 @@ reg   [7:0] pac_dout = 0;
 
 always @(posedge CLK12) begin : ROM
 	rom_dout <= rom[cpu_addr[11:0]];
+	rom_alt_dout <= rom_alt[cpu_addr[11:0]];
 	diskboot_dout <= diskboot[cpu_addr[9:0]];
 	pac_dout <= pac[cpu_addr[12:0]];
 	rom_2b_q <= rom_2b[{~vsteal, tb[11:10], rd_n, wr_n}];
@@ -362,6 +369,7 @@ assign      xwr = rom_2b_q[7];
 
 always @(posedge DL_CLK) begin : ROM_DL
 	if (DL_WE & DL_ROM & DL_ADDR[15:12] == 0) rom[DL_ADDR[11:0]] <= DL_DATA;
+	if (DL_WE & DL_MON_ALT & DL_ADDR[15:12] == 0) rom_alt[DL_ADDR[11:0]] <= DL_DATA;
 	if (DL_WE & DL_DISKBOOT & DL_ADDR[15:10] == 0) begin
 		diskboot[DL_ADDR[9:0]] <= DL_DATA;
 		if (DL_ADDR[9:0] == 10'd255) diskboot_loaded <= 1;
@@ -971,7 +979,7 @@ always @(posedge CLK12) begin
 end
 
 assign      cpu_din = pcgsel ? charram_cpu_q :
-                      romcs ? rom_dout :
+                      romcs ? (MON_ALT ? rom_alt_dout : rom_dout) :
                       diskbootsel ? diskboot_dout :
                       microsel ? micro_in :
                       ramen ? RAM_DOUT :
@@ -1198,7 +1206,7 @@ assign      RAM_WR = quick_mem_active ? quick_ram_wr : ramen & ~wr_n;
 assign      RAM_DIN = quick_mem_active ? quick_data : fdc_ini_writeback ? fdc_ini_data : cpu_dout;
 
 // Row 0 bit 4 is Shift: the PC layout forces it on or off while a translated key is held
-assign      kbd_in = kbd_out == 4'd0 ? {kbd_ovr == 2'd0 ? key_matrix[0][4] : ~kbd_ovr[0], key_matrix[0][3:0]}
+assign      kbd_in = kbd_out == 4'd0 ? {kbd_ovr == 2'd0 ? key_matrix[0][4] : ~kbd_ovr[0], key_matrix[0][3], key_matrix[0][2] & ~kbd_ctl, key_matrix[0][1:0]}
                                      : key_matrix[kbd_out];
 assign      uart_data_sel = ioen & cpu_addr[1:0] == 2'b00;
 assign      uart_ctrl_sel = ioen & cpu_addr[1:0] == 2'b01;
@@ -1380,6 +1388,10 @@ reg   [6:0] xk_key = 0;          // the Sorcerer key {row, bit}
 reg         xk_rel = 0;          // let go during the lead
 wire        pc_shift = ~key_matrix[0][4];
 wire  [9:0] pcm = pc_map(KEY_CODE, pc_shift, KBD_PC);
+// Backspace as Ctrl+H: H with Ctrl forced on and Shift off (Sorcerer mode Shift + Backspace stays _)
+wire        bs_ctl = BS_CTRLH && KEY_CODE == 8'h66 && !(!KBD_PC && pc_shift);
+wire  [1:0] xk_ovr = bs_ctl ? 2'd2 : pcm[8:7];
+wire  [6:0] xk_k   = bs_ctl ? {4'd6, 3'd2} : pcm[6:0];
 wire        xlated = !KEY_EXTENDED && (pc_map(KEY_CODE, 1'b0, KBD_PC) != 10'd0 || pc_map(KEY_CODE, 1'b1, KBD_PC) != 10'd0);
 
 always @(posedge CLK12) begin : KEYBOARD
@@ -1389,6 +1401,7 @@ always @(posedge CLK12) begin : KEYBOARD
 			key_matrix[i] <= 5'h1F;
 		end
 		kbd_ovr <= 0;
+		kbd_ctl <= 0;
 		xk_state <= XK_IDLE;
 		xk_dly <= 0;
 	end else begin
@@ -1403,7 +1416,7 @@ always @(posedge CLK12) begin : KEYBOARD
 				key_matrix[xk_key[6:3]][xk_key[2:0]] <= 1'b1;
 				xk_state <= XK_TAIL; xk_dly <= 18'h1FFFF;
 			end
-			XK_TAIL: begin kbd_ovr <= 0; xk_state <= XK_IDLE; end
+			XK_TAIL: begin kbd_ovr <= 0; kbd_ctl <= 0; xk_state <= XK_IDLE; end
 			default: ;
 		endcase
 
@@ -1411,11 +1424,12 @@ always @(posedge CLK12) begin : KEYBOARD
 			if (KEY_PRESSED) begin
 				if (xk_state == XK_DOWN || xk_state == XK_MIN) key_matrix[xk_key[6:3]][xk_key[2:0]] <= 1'b1;
 				xk_code <= KEY_CODE;
-				xk_key  <= pcm[6:0];
+				xk_key  <= xk_k;
 				xk_rel  <= 0;
-				kbd_ovr <= pcm[8:7];
-				if (pcm[8:7] == 2'd0) begin
-					key_matrix[pcm[6:3]][pcm[2:0]] <= 1'b0;     // no Shift to force: at once
+				kbd_ovr <= xk_ovr;
+				kbd_ctl <= bs_ctl;
+				if (xk_ovr == 2'd0) begin
+					key_matrix[xk_k[6:3]][xk_k[2:0]] <= 1'b0;     // no Shift to force: at once
 					xk_state <= XK_DOWN; xk_dly <= 0;
 				end else begin
 					xk_state <= XK_LEAD; xk_dly <= 18'h1FFFF;

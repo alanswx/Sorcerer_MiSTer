@@ -192,6 +192,7 @@ static void queue_text(const std::string& t) {
       else if (e == 'c') { keyq.push_back({0x58, false, true, KEY_HOLD}); keyq.push_back({0x58, false, false, KEY_GAP}); continue; }   // \c: Caps Lock (Shift Lock)
       else if (e == 'b') { keyq.push_back({0x66, false, true, KEY_HOLD}); keyq.push_back({0x66, false, false, KEY_GAP}); continue; }   // \b: Backspace
       else if (e == 'B') { keyq.push_back({0x66, false, true, 0}); keyq.push_back({0x66, false, false, KEY_GAP}); continue; }   // \B: Backspace tapped in no time (remote API)
+      else if (e == 'h') { keyq.push_back({0x14, false, true, KEY_HOLD}); keyq.push_back({0x33, false, true, KEY_HOLD}); keyq.push_back({0x33, false, false, KEY_HOLD}); keyq.push_back({0x14, false, false, KEY_GAP}); continue; }   // \h: Ctrl+H
       else if (e == 's') { keyq.push_back({0x71, true, true, KEY_HOLD}); keyq.push_back({0x71, true, false, KEY_GAP}); continue; }
       else c = e;
     }
@@ -402,6 +403,7 @@ static void run_frame() {
 // ---------------------------------------------------------------- main
 static void usage() {
   printf("Vsim_top [options] [--do ACTION]...\n"
+         "  --boot1 FILE       boot1.rom (the DreamDisk monitor), sent before boot.rom as Main does\n"
          "  --romdir DIR       exmo1-1.dat exmo1-2.dat exchr-1.dat bruce.dat (default roms)\n"
          "  --monitor FILE     4 KB monitor instead of exmo1-1 + exmo1-2\n"
          "  --fdc none|mp|dd   none (default), Micropolis, DreamDisk\n"
@@ -421,7 +423,7 @@ static void usage() {
 int main(int argc, char** argv) {
   Verilated::commandArgs(argc, argv);
   setvbuf(stdout, nullptr, _IOLBF, 0);
-  std::string romdir = "roms", monitor, audio;
+  std::string romdir = "roms", monitor, audio, boot1;
   std::vector<std::string> actions;
   int fdc = 0, mem = 0, timeout = 600; bool ntsc = false, quiet = false;
   for (int i = 1; i < argc; i++) {
@@ -430,6 +432,7 @@ int main(int argc, char** argv) {
     if (a == "--help" || a == "-h") { usage(); return 0; }
     else if (a == "--romdir") romdir = next();
     else if (a == "--monitor") monitor = next();
+    else if (a == "--boot1") boot1 = next();
     else if (a == "--fdc") { std::string s = next(); fdc = s == "mp" ? 1 : s == "dd" ? 2 : 0; }
     else if (a == "--mem") { std::string s = next(); mem = s == "48" ? 1 : s == "32" ? 2 : 0; }
     else if (a == "--ntsc") ntsc = true;
@@ -457,6 +460,8 @@ int main(int argc, char** argv) {
   boot.resize(4096, 0xFF);
   auto chr = read_file(romdir + "/exchr-1.dat"); boot.insert(boot.end(), chr.begin(), chr.end());
   auto prom = read_file(romdir + "/bruce.dat"); boot.insert(boot.end(), prom.begin(), prom.end());
+  // as Main: boot1.rom (index 1 << 6) before the legacy boot.rom
+  if (!boot1.empty()) dlq.push_back({1 << 6, read_file(boot1)});
   dlq.push_back({0, boot});
 
   top->reset = 1;

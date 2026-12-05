@@ -139,6 +139,10 @@ wire        sd_buff_wr;
 // Main sends the F row's number in ioctl_index[5:0] and which of the row's extensions the file
 // has in [15:6] (a .WAV on "F2,TA*WAV" is 2 + (1 << 6)): compare the row number only
 wire  [5:0] ioctl_slot = ioctl_index[5:0];
+// Slot 0 is the boot files Main loads at start: boot.rom / boot0.rom (part 0) and boot1.rom
+// (part 1, ioctl_index[7:6]), the DreamDisk monitor
+wire        dl_boot0 = ioctl_slot == 6'd0 && ioctl_index[7:6] == 2'd0;
+wire        dl_boot1 = ioctl_slot == 6'd0 && ioctl_index[7:6] == 2'd1;
 localparam [5:0] IOCTL_ROM      = 6'd0;
 localparam  [5:0] IOCTL_QUICK    = 6'd1;
 localparam  [5:0] IOCTL_TAPE     = 6'd2;
@@ -224,6 +228,7 @@ pll pll
 );
 
 reg rom_loaded = 0;
+reg dd_mon_loaded = 0;               // boot1.rom (DreamDisk monitor) came at start
 reg mon_custom = 0;                  // a Monitor ROM was loaded: boot.rom keeps its hands off 0000-0FFF
 reg pac_load_reset = 0;
 reg [3:0] pac_reset_cnt = 0;
@@ -316,7 +321,8 @@ always @(posedge clk_sys) begin
     if (ioctl_downlD & ~ioctl_download) begin
         // boot.rom (monitor, character ROM, decode PROM) starts the machine; Main sends a
         // remembered Monitor ROM (FC5) before it, so that load must not start it yet
-        if (ioctl_slot == IOCTL_ROM) rom_loaded <= 1;
+        if (dl_boot0) rom_loaded <= 1;
+        if (dl_boot1) dd_mon_loaded <= 1;
         // A new PAC, monitor or DiskBoot ROM changes the memory map under the running
         // program (DiskBoot maps BC00-BFFF over the stack the monitor put at BD90), so reset.
         if (ioctl_slot == IOCTL_PAC || ioctl_slot == IOCTL_MONITOR || ioctl_slot == IOCTL_DISKBOOT) pac_reset_cnt <= 4'hF;
@@ -695,6 +701,7 @@ sorcerer sorcerer (
 	.KEY_EXTENDED(key_extended),
 	.KEY_CODE(key_code),
 	.KBD_PC(!status[18]),
+	.BS_CTRLH(mon_custom || (fdc_dreamdisk && dd_mon_loaded)),
 	.UPCASE(upcase),
 
 	.RAM_TOP_EXCLUSIVE(ram_top_exclusive),
@@ -713,7 +720,9 @@ sorcerer sorcerer (
 	.DL_ADDR(ioctl_addr[15:0]),
 	.DL_DATA(ioctl_dout),
 	.DL_WE(ioctl_wr),
-	.DL_ROM(ioctl_slot == IOCTL_MONITOR || (ioctl_slot == IOCTL_ROM && !(mon_custom && ioctl_addr[15:12] == 4'd0))),
+	.DL_ROM(ioctl_slot == IOCTL_MONITOR || (dl_boot0 && !(mon_custom && ioctl_addr[15:12] == 4'd0))),
+	.DL_MON_ALT(dl_boot1),
+	.MON_ALT(fdc_dreamdisk && dd_mon_loaded && !mon_custom),
 	.DL_QUICK(ioctl_slot == IOCTL_QUICK),
 	.DL_PAC(ioctl_slot == IOCTL_PAC),
 	.DL_DISKBOOT(ioctl_slot == IOCTL_DISKBOOT),

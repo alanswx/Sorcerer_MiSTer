@@ -21,6 +21,8 @@ joined in that order (5152 bytes), e.g.
 `cat exmo1-1.dat exmo1-2.dat exchr-1.dat bruce.dat > boot.rom`. The core starts in the monitor
 (`>` prompt).
 
+Optional, for DreamDisk: `games/Sorcerer/boot1.rom`, the SCUAMON64 3.4 monitor (see DreamDisk).
+
 ## OSD
 
 ```
@@ -109,11 +111,12 @@ The controller is at `BE00-BE03`; DiskBoot maps over `BC00-BFFF`. Micropolis dis
 
 1. Machine > FDC: `DreamDisk` (WD2793-compatible ports `44h-47h`, the DreamDisk latch at
    `48h-4Bh`; 1024-byte sectors, read and write).
-2. Advanced > `Monitor ROM`: the SCUAMON64 3.4 monitor, `scua34.1e` from the MAME `sorcerera`
-   set (4 KB, CRC 7ff21d97; the file browser lists `.ROM` files, so copy it to a `.rom` name). It
-   replaces the standard monitor and is remembered, so it loads each time the core starts; the
-   character ROM stays. To go back to the standard monitor, clear the row (Backspace in the file
-   browser) and reload the core.
+2. The SCUAMON64 3.4 monitor, `scua34.1e` from the MAME `sorcerera` set (4 KB, CRC 7ff21d97),
+   as `games/Sorcerer/boot1.rom`. Main loads it when the core starts, and the core runs it instead
+   of the standard monitor whenever the FDC is DreamDisk; with the FDC None or Micropolis the
+   standard monitor runs. (Advanced > `Monitor ROM` also works: it replaces the monitor in every
+   FDC mode and is remembered; clear the row with Backspace in the file browser and reload the
+   core to go back.)
 3. Disk A: a DreamDisk `.dsk` (CPCEMU format, 80 tracks, 2 sides, 5 x 1024-byte sectors, 800 KB),
    such as the Microbee Technology archive's `sorcerer_dreamdisk_master.dsk`. The monitor boots it
    by itself into Dreamdisk 48k ZCPR 1.6.
@@ -149,7 +152,7 @@ In both modes:
 
 | PC key | Sorcerer |
 |---|---|
-| Backspace | delete the last character (Shift + `_ RUB`) |
+| Backspace | delete the last character: Shift + `_ RUB` with the standard monitor, Ctrl+H with the DreamDisk monitor or a Monitor ROM (SCUAMON's CP/M deletes with ^H) |
 | Caps Lock | Shift Lock (letters only; the Caps Lock LED shows it) |
 | Left Alt / Right Alt | Graphic / Repeat (Swap Alt/Win keys puts them on the Win keys) |
 | Home, Tab, Esc, Delete, Page Up | Clear, Skip, Sel, Stop, Line Feed |
