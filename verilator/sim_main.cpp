@@ -594,5 +594,10 @@ int main(int argc, char** argv) {
   printf("frames %d, %.2f s emulated\n", frame, cycles / CLK_HZ);
   printf("tape: turbo frames %d\n", turbo_frames);
   top->final(); delete top;
+  // written disks go back to their image files, as Main writes them to the SD card
+  for (int d = 0; d < 4; d++) if (disk_dirty[d] && !disk_path[d].empty()) {
+    FILE* f = fopen(disk_path[d].c_str(), "r+b");
+    if (f) { fwrite(disk[d].data(), 1, disk[d].size(), f); fclose(f); printf("disk %d written back to %s\n", d, disk_path[d].c_str()); }
+  }
   return rc;
 }
