@@ -15,7 +15,9 @@
 //   bin:FILE           OSD Load BIN (index 1)      tape:FILE OSD Tape (.tape or .wav, index 2)
 //   pac:FILE           OSD Load PAC (index 3)      mon:FILE  OSD Load Monitor (index 5)
 //   diskboot:FILE      OSD Load DiskBoot (index 4) disk:N:FILE mount FILE as drive N (0-3)
-//   play:FILE.wav      play a WAV into the cassette input (UART_RXD) in real time; playend waits for its end
+//   play:FILE.wav      play a WAV into UART_RXD (serial input) in real time; playend waits for its end
+//   serial:BAUD        set a UART mode at BAUD (0 = none); the core's serial output prints as [ser] lines
+//   sersend:TEXT       send TEXT on the serial input, 8N1 (\\n = CR)
 //   goif:ADDR          if the monitor prompt is the last thing on the screen, type GO ADDR
 //   tapeend            run until the deck has played and stopped; speed:normal|6x; rewind
 //   reset              OSD Reset
@@ -287,8 +289,38 @@ static void hps_cycle() {   // once per clk_sys, before the rising edge
   }
 }
 
+// ---------------------------------------------------------------- serial port (MiSTer UART)
+// serial:BAUD sets a UART mode (as the MiSTer menu) at BAUD; sersend:TEXT sends TEXT to the core's
+// UART_RXD 8N1 (\\n = CR); what the core sends on UART_TXD is decoded 8N1 and printed as [ser] lines.
+static double ser_baud = 0; static std::string ser_q; static double ser_t0 = -1;
+static int ser_rx_state = -1; static double ser_rx_t = 0; static int ser_rx_byte = 0; static std::string ser_line;
+static void ser_tick() {
+  if (ser_baud == 0) return;
+  double t = cycles / CLK_HZ, bit = 1.0 / ser_baud;
+  // send: 10 bits per byte (start, 8 data LSB first, stop)
+  if (!ser_q.empty()) {
+    if (ser_t0 < 0) ser_t0 = t;
+    int b = (int)((t - ser_t0) / bit);
+    if (b >= 10) { ser_q.erase(0, 1); ser_t0 = ser_q.empty() ? -1 : ser_t0 + 10 * bit; top->uart_rxd = 1; }
+    else top->uart_rxd = b == 0 ? 0 : b == 9 ? 1 : (((uint8_t)ser_q[0] >> (b - 1)) & 1);
+  }
+  // receive
+  int txd = top->uart_txd;
+  if (ser_rx_state < 0) { if (!txd) { ser_rx_state = 0; ser_rx_t = t + 1.5 * bit; ser_rx_byte = 0; } }
+  else if (t >= ser_rx_t) {
+    if (ser_rx_state < 8) { ser_rx_byte |= txd << ser_rx_state; ser_rx_state++; ser_rx_t += bit; }
+    else {
+      char c = ser_rx_byte & 0x7F;
+      if (c == '\r' || c == '\n') { if (!ser_line.empty()) printf("[%6d] [ser] %s\n", frame, ser_line.c_str()); ser_line.clear(); }
+      else ser_line += (c >= 32 && c < 127) ? c : '.';
+      if (!txd) printf("[%6d] [ser] framing error\n", frame);
+      ser_rx_state = -1;
+    }
+  }
+}
+
 // ---------------------------------------------------------------- real-time tape on the cassette input
-// play:FILE.wav drives UART_RXD (the core's cassette input without USE_AUDIO_IN) with the
+// play:FILE.wav drives UART_RXD (now the serial input: it reaches the UART only with a UART mode and RS-232 selected) with the
 // comparator level of the WAV in real time: DC removed, 5% hysteresis (tools/sorc_tape.py).
 static std::vector<uint8_t> play_lvl; static double play_rate = 0, play_pos = 0; static bool playing = false; static uint64_t play_start = 0;
 static void play_load(const std::string& p) {
@@ -370,6 +402,7 @@ static void tick() {
     int c = top->cass_bit;
     if (c != cass_prev) { fprintf(cass_log, "%.6f %d\n", (cycles - play_start) / CLK_HZ, c); cass_prev = c; }
   }
+  ser_tick();
   if (playing) {
     size_t k = (size_t)play_pos;
     if (k < play_lvl.size()) top->uart_rxd = play_lvl[k]; else { playing = false; top->uart_rxd = 1; printf("[%6d] play end\n", frame); }
@@ -450,7 +483,7 @@ int main(int argc, char** argv) {
 
   top = new Vsim_top;
   top->status = (ntsc ? 1u << 2 : 0) | (fdc << 5) | (mem << 7) | (kbd_sorcerer ? 1u << 18 : 0);
-  top->ps2_key = 0; top->uart_rxd = 1;
+  top->ps2_key = 0; top->uart_rxd = 1; top->uart_mode = 0;
   if (!audio.empty()) { wavf = fopen(audio.c_str(), "wb"); wav_hdr(wavf, 0); }
 
   // boot ROM as the MRA builds it: monitor (4 KB) + exchr-1 (1 KB) + bruce PROM (32 bytes), index 0
@@ -489,6 +522,12 @@ int main(int argc, char** argv) {
     } else if (act == "type") {
       queue_text(arg);
       while (!keyq.empty() || key_wait) run_frame();
+    } else if (act == "serial") { ser_baud = atof(arg.c_str()); top->uart_mode = ser_baud > 0 ? 1 : 0; }
+    else if (act == "sersend") {
+      for (size_t k; (k = arg.find("\\n")) != std::string::npos; ) arg.replace(k, 2, "\r");
+      ser_q += arg; while (!ser_q.empty()) run_frame();
+      for (int i = 0; i < 6; i++) run_frame();
+      if (!ser_line.empty()) { printf("[%6d] [ser] %s\n", frame, ser_line.c_str()); ser_line.clear(); }
     } else if (act == "shot") save_shot(arg);
     else if (act == "text") {
       FILE* f = fopen(arg.c_str(), "w"); std::string s = screen_text(); fwrite(s.data(), 1, s.size(), f); fclose(f);

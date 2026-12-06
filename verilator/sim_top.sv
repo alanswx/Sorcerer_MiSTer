@@ -39,6 +39,7 @@ module sim_top
 	output            ddram_we,
 
 	input             uart_rxd,
+	input       [7:0] uart_mode,
 	output            uart_txd,
 
 	// video / audio

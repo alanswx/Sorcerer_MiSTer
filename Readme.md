@@ -1,7 +1,8 @@
 # Exidy Sorcerer core for MiSTer
 
 The Exidy Sorcerer (1978): Z80 at 2.1 MHz, 64x30 text screen with a programmable character set,
-ROM PACs, cassette at 300 or 1200 baud, and optional Micropolis or DreamDisk disk controllers.
+ROM PACs, cassette and RS-232 at 300 or 1200 baud, and optional Micropolis or DreamDisk disk
+controllers.
 
 ## Credits
 
@@ -125,6 +126,18 @@ Writes go back to the image on the SD card. The BIOS on the distribution disks m
 letter to drive 0 until `CONFIG.COM` assigns logical drives B-D to physical drives 1-3 (and is
 saved to the disk), as on the real machine and in MAME. The Digitrio controller (MAME
 `sorcererb`, `sorcerer_digitrio_master_80t.dsk`) is not emulated.
+
+## Serial port
+
+The Sorcerer's RS-232 port is connected to the MiSTer UART. The Sorcerer has one UART for the
+cassette and RS-232: software switches it to RS-232 with port FE bit 7, at 1200 or 300 baud
+(bit 6), as the real machine. Set the MiSTer menu's **UART mode** (Modem for the internet through
+MiSTer's soft modem, Console for a Linux login) at the speed the Sorcerer software uses: 1200 or
+300. With no UART mode the port is idle.
+
+On the DreamDisk master disk: `STERM80` (terminal), `YAM` (file transfer) and `CONFIG.COM`
+option 6, the serial driver's default speed (300 or 1200); the BIOS's IOBYTE can also move the
+CP/M console to the serial port.
 
 ## Keyboard
 

@@ -29,6 +29,7 @@ module hps_io #(parameter CONF_STR = "", parameter VDNUM = 1)
 	input              info_req,
 	input        [7:0] info,
 	output      [10:0] ps2_key,
+	output       [7:0] uart_mode,
 	input        [2:0] ps2_kbd_led_use,
 	input        [2:0] ps2_kbd_led_status,
 
@@ -57,6 +58,7 @@ assign forced_scandoubler = 0;
 assign buttons = 0;
 assign status = {96'd0, sim_top.status};
 assign ps2_key = sim_top.ps2_key;
+assign uart_mode = sim_top.uart_mode;
 assign img_mounted = sim_top.img_mounted;
 assign img_readonly = sim_top.img_readonly;
 assign img_size = {32'd0, sim_top.img_size};

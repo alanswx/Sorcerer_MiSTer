@@ -55,7 +55,7 @@ assign BUTTONS = 0;
 // Menumask: 0 changes pending, 1 no FDC (disks A, B), 2 not DreamDisk (disks C, D),
 // 3 not Micropolis (DiskBoot ROM).
 localparam CONF_STR = {
-	"Sorcerer;;",
+	"Sorcerer;UART1200:300;",
 	"-;",
 	"F2,TA*WAV,Tape;",
 	"F3,ROMBIN,Load PAC;",
@@ -176,6 +176,8 @@ wire [15:0] status_menumask = {12'd0, !osd_mp, !osd_dd, !osd_dd && !osd_mp, pend
 
 assign ioctl_wait = (ioctl_download && (ioctl_slot == IOCTL_QUICK) && quick_clear_busy) || tape_wait;
 
+wire  [7:0] uart_mode;
+
 hps_io #(.CONF_STR(CONF_STR), .VDNUM(4)) hps_io
 (
 	.clk_sys(clk_sys),
@@ -192,6 +194,7 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(4)) hps_io
 	.info(info),
 	
 	.ps2_key(ps2_key),
+	.uart_mode(uart_mode),
 	.ps2_kbd_led_use(3'b001),           // Caps Lock LED = the Sorcerer's Shift Lock
 	.ps2_kbd_led_status({2'b00, upcase}),
 
@@ -292,12 +295,17 @@ assign key_pressed  = kev[9];
 assign key_extended = kev[8];
 assign key_code     = kev[7:0];
 
-wire        uart_en = 1'b0;
+// Serial port: the Sorcerer's RS-232 (the 6402 UART when port FE bit 7 selects RS-232) to the
+// MiSTer UART, once a UART mode is set in the MiSTer menu. The Sorcerer's own speeds, 1200
+// and 300 baud (port FE bit 6); set the same in the menu.
+wire        ser_on = uart_mode != 8'd0;
+wire        rs232_sel;
+reg   [1:0] ser_rxs = 2'b11;
+always @(posedge clk12) ser_rxs <= {ser_rxs[0], ser_on ? UART_RXD : 1'b1};
 
-// cassette input: the WAV player while it plays, else the line-in (ADC) once it hears a
-// signal, else UART_RXD (a cassette interface on the user port)
+// cassette input: the WAV player while it plays, else the line-in (ADC) once it hears a signal
 always @(posedge clk12) begin
-	cass_in[0] <= wav_loaded ? wav_tape : adc_act ? adc_tape : UART_RXD;
+	cass_in[0] <= wav_loaded ? wav_tape : adc_act ? adc_tape : 1'b0;
 	cass_in[1] <= cass_in[0];
 end
 
@@ -307,7 +315,7 @@ assign UART_TXD = uart_tx;
 assign UART_RTS = 1'b0;
 assign EXP7 = 1'bZ;
 `else
-assign UART_TXD = uart_en ? uart_tx : ~cass_motor;
+assign UART_TXD = ser_on && rs232_sel ? uart_tx : 1'b1;
 `endif
 
 always @(posedge clk_sys) begin
@@ -711,7 +719,8 @@ sorcerer sorcerer (
 	.RAM_DOUT(ram_dout),
 	.RAM_DIN(ram_din),
 
-	.UART_RX(UART_RXD),
+	.UART_RX(ser_rxs[1]),
+	.RS232_SEL(rs232_sel),
 	.UART_TX(uart_tx),
 
 	.DL(ioctl_download),

@@ -61,6 +61,7 @@ module sorcerer #(
 	output  [7:0] RAM_DIN,
 
 	input         UART_RX,
+	output        RS232_SEL,      // port FE bit 7: the UART is on the RS-232 port
 	output        UART_TX,
 
 	// DMA bus
@@ -1337,6 +1338,7 @@ end
 assign CASS_CTRL = motor_ctrl[0];
 assign MOTOR = motor_ctrl;
 assign BAUD1200 = baud_sel;
+assign RS232_SEL = rs232_sel;
 assign UPCASE = ~key_matrix[0][3];
 
 // Keyboard. Most PC keys press the Sorcerer key in the same place (MAME's matrix). The keys
