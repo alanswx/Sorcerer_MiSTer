@@ -920,9 +920,27 @@ always @(posedge clk_sys) begin
 end
 
 wire        hint_run   = h_basic && h_past && !ret_seen;
-wire  [3:0] hint = (!tape_loaded || deck_play || !h_valid) ? 4'd0 :
-                   h_start  ? {1'b1, h_pac && !pac_loaded, h_cmd} :
-                   hint_run ? {1'b1, 1'b0, 2'd3} : 4'd0;
+wire  [4:0] tape_hint = (!tape_loaded || deck_play || !h_valid) ? 5'd0 :
+                        h_start  ? {2'b10, h_pac && !pac_loaded, h_cmd} :
+                        hint_run ? {2'b10, 1'b0, 2'd3} : 5'd0;
+
+// Disk hint, in the same box when there is no tape hint: what a disk system still needs before
+// it reaches CP/M. Shown from a reset until the first sector is read.
+//   Micropolis (boots from the Exidy monitor with GO BC00, the DiskBoot ROM's address)
+//     no DiskBoot ROM          LOAD DISKBOOT ROM / THEN TYPE GO BC00
+//     no disk in A             MOUNT DISK A / THEN TYPE GO BC00
+//     ready                    TYPE GO BC00
+//   DreamDisk (SCUAMON boots drive A by itself, also when a disk is mounted while it waits)
+//     no SCUAMON (boot1.rom or Monitor ROM)   LOAD MONITOR ROM
+//     no disk in A             MOUNT DISK A
+// Nothing while a PAC is plugged in (the machine starts in it).
+reg         disk_used = 0;
+always @(posedge clk_sys) if (reset) disk_used <= 0; else if (sd_rd != 0) disk_used <= 1;
+wire        dd_mon = dd_mon_loaded || mon_custom;
+wire  [4:0] disk_hint = (disk_used || pac_loaded) ? 5'd0 :
+                        fdc_micropolis ? (!diskboot_ready  ? 5'd26 : !disk_mounted[0] ? 5'd25 : 5'd24) :
+                        fdc_dreamdisk  ? (!dd_mon ? 5'd28 : !disk_mounted[0] ? 5'd27 : 5'd0) : 5'd0;
+wire  [4:0] hint = tape_hint[4] ? tape_hint : disk_hint;
 
 // "Tape ready (rewound)" when an image is mounted, or "Tape format not supported" for a .TAPE
 // with no header in it, or a WAV the player cannot read; asked once the header had time
@@ -943,7 +961,7 @@ always @(posedge clk_sys) begin
 end
 
 // tape status bar (rtl/sorc_tape_overlay.sv)
-wire [44:0] tape_status;
+wire [45:0] tape_status;
 wire        tape_status_req, tape_status_ack;
 
 sorc_tape_status sorc_tape_status

@@ -108,6 +108,10 @@ The Sorcerer draws 64 x 30 characters of 8 x 8 pixels: 512 x 240 at 12.64 MHz.
 The controller is at `BE00-BE03`; DiskBoot maps over `BC00-BFFF`. Micropolis disks are
 **read-only** for now: CP/M reports `RDAFTWR ERR` on a write.
 
+Backspace deletes in this CP/M (1.42), but CP/M 1.4 shows a deleted character again instead of
+erasing it, as on the real machine: `DIX`, Backspace, `R` shows `DIXXR` and runs `DIR`. Ctrl+R
+retypes the line as CP/M has it; Ctrl+U starts the line again.
+
 ### DreamDisk
 
 1. Machine > FDC: `DreamDisk` (WD2793-compatible ports `44h-47h`, the DreamDisk latch at
@@ -127,6 +131,19 @@ letter to drive 0 until `CONFIG.COM` assigns logical drives B-D to physical driv
 saved to the disk), as on the real machine and in MAME. The Digitrio controller (MAME
 `sorcererb`, `sorcerer_digitrio_master_80t.dsk`) is not emulated.
 
+### Disk hints
+
+Until a disk system has read its first sector after a reset, the box at the bottom of the screen
+says what it still needs (`Tape overlay` Off hides it; a tape's hint comes first):
+
+| FDC | missing | hint |
+|---|---|---|
+| Micropolis | DiskBoot ROM | `LOAD DISKBOOT ROM` / `THEN TYPE GO BC00` |
+| Micropolis | a disk in A | `MOUNT DISK A` / `THEN TYPE GO BC00` |
+| Micropolis | nothing | `TYPE GO BC00` |
+| DreamDisk | SCUAMON (`boot1.rom` or Monitor ROM) | `LOAD MONITOR ROM` |
+| DreamDisk | a disk in A | `MOUNT DISK A` (SCUAMON boots it as soon as it is mounted) |
+
 ## Serial port
 
 The Sorcerer's RS-232 port is connected to the MiSTer UART. The Sorcerer has one UART for the
@@ -135,9 +152,17 @@ cassette and RS-232: software switches it to RS-232 with port FE bit 7, at 1200 
 MiSTer's soft modem, Console for a Linux login) at the speed the Sorcerer software uses: 1200 or
 300. With no UART mode the port is idle.
 
-On the DreamDisk master disk: `STERM80` (terminal), `YAM` (file transfer) and `CONFIG.COM`
-option 6, the serial driver's default speed (300 or 1200); the BIOS's IOBYTE can also move the
-CP/M console to the serial port.
+Tested on hardware with **MEX** (MEX 1.12 for the Exidy Sorcerer, on the DreamDisk master disk)
+at 300 baud: UART mode Modem at 300, `MEX`, `T` for terminal mode, then `AT` gives the soft
+modem's `OK` and `ATDT host:port` dials a telnet BBS. Ctrl-[ then `?` lists MEX's terminal
+commands. Also on that disk: `YAM` (file transfer) and `CONFIG.COM` option 6, the serial
+driver's default speed (300 or 1200).
+
+**Do not run `STERM80`** from the master disk: under this 64-column system it calls the monitor
+through a vector the DreamDisk BIOS does not set, runs off into the BIOS's system-image writer and
+overwrites tracks 0-5 (ZCPR and the BIOS) with whatever is in memory, so the disk no longer boots.
+It does this every time, in the simulator too; it looks like the version for an 80-column video
+board. Keep a copy of the master disk.
 
 ## Keyboard
 

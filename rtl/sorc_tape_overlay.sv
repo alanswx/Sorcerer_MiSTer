@@ -23,8 +23,8 @@
 //     TYPE CLOAD <-'            LOAD THE BASIC PAC
 //                               THEN TYPE LOG <-'
 //
-// hint = {on, needs the BASIC PAC first, command: 0 CLOAD, 1 LOG, 2 LO, 3 RUN}. The box shrinks
-// to the text.
+// hint = {on, message}: 0-7 the tape's {needs the BASIC PAC first, command: 0 CLOAD, 1 LOG,
+// 2 LO, 3 RUN}, 8-12 the disk systems' (Sorcerer.sv). The box shrinks to the text.
 //-------------------------------------------------------------------------------------------------
 module sorc_tape_status
 (
@@ -42,9 +42,9 @@ module sorc_tape_status
 	input  wire        moving,          // the tape moves (deck plays, not at the end)
 	input  wire        fast,            // turbo active
 	input  wire        cpu_ce,          // CPU clock enable pulses (clk_sys)
-	input  wire  [3:0] hint,            // next-step hint, shown while the bar is not
+	input  wire  [4:0] hint,            // next-step hint, shown while the bar is not
 
-	output reg  [44:0] status = 0,      // {hint[3:0], show, fast, fill[6:0], elapsed[15:0], total[15:0]}
+	output reg  [45:0] status = 0,      // {hint[4:0], show, fast, fill[6:0], elapsed[15:0], total[15:0]}
 	output reg         req = 0,
 	input  wire        ack
 );
@@ -128,7 +128,7 @@ module sorc_tape_overlay
 	input  wire        clk,             // video clock
 	input  wire        ce_pix,
 	input  wire        enable,          // OSD Tape overlay On
-	input  wire [44:0] status,          // from sorc_tape_status
+	input  wire [45:0] status,          // from sorc_tape_status
 	input  wire        req,
 	output reg         ack = 0,
 	input  wire        hblank,
@@ -139,7 +139,7 @@ module sorc_tape_overlay
 
 // hold the last word taken across the clock domains
 reg  [2:0] req_s = 0;
-reg [44:0] st = 0;
+reg [45:0] st = 0;
 always @(posedge clk) begin
 	req_s <= {req_s[1:0], req};
 	if (req_s[2] != ack) begin st <= status; ack <= req_s[2]; end
@@ -149,9 +149,8 @@ wire        fast    = st[39];
 wire  [6:0] fill    = st[38:32];
 wire [15:0] elapsed = st[31:16];
 wire [15:0] total   = st[15:0];
-wire        hint_on = st[44] && !show;
-wire        needpac = st[43];
-wire  [1:0] cmd     = st[42:41];
+wire        hint_on = st[45] && !show;
+wire  [3:0] msg     = st[44:41];
 
 // measure the active picture
 reg  [10:0] x = 0, y = 0, width = 512, height = 240;
@@ -166,12 +165,48 @@ always @(posedge clk) if (ce_pix) begin
 	if (vblank && !vb_d) begin height <= y; y <= 0; end
 end
 
+// hint text, up to 20 characters a line ("~" is the Return arrow): line A (if any), line B
+localparam W = 20;
+function automatic [8*W-1:0] hint_a(input [3:0] m);
+	case (m)
+		4'd4, 4'd5, 4'd6, 4'd7: hint_a = "LOAD THE BASIC PAC  ";
+		4'd9:                   hint_a = "MOUNT DISK A        ";
+		4'd10:                  hint_a = "LOAD DISKBOOT ROM   ";
+		default:                hint_a = "                    ";
+	endcase
+endfunction
+function automatic [8*W-1:0] hint_b(input [3:0] m);
+	case (m)
+		4'd0:  hint_b = "TYPE CLOAD ~        ";
+		4'd1:  hint_b = "TYPE LOG ~          ";
+		4'd2:  hint_b = "TYPE LO ~           ";
+		4'd3:  hint_b = "TYPE RUN ~          ";
+		4'd4:  hint_b = "THEN TYPE CLOAD ~   ";
+		4'd5:  hint_b = "THEN TYPE LOG ~     ";
+		4'd6:  hint_b = "THEN TYPE LO ~      ";
+		4'd7:  hint_b = "THEN TYPE RUN ~     ";
+		4'd8:  hint_b = "TYPE GO BC00 ~      ";
+		4'd9, 4'd10:
+		       hint_b = "THEN TYPE GO BC00 ~ ";
+		4'd11: hint_b = "MOUNT DISK A        ";
+		default: hint_b = "LOAD MONITOR ROM    ";
+	endcase
+endfunction
+// characters in the wider line
+function automatic [4:0] hint_len(input [3:0] m);
+	case (m)
+		4'd0: hint_len = 12;  4'd1: hint_len = 10;  4'd2: hint_len = 9;   4'd3: hint_len = 10;
+		4'd4, 4'd5, 4'd6, 4'd7: hint_len = 18;
+		4'd8: hint_len = 14;  4'd9: hint_len = 19;  4'd10: hint_len = 19; 4'd11: hint_len = 12;
+		default: hint_len = 16;
+	endcase
+endfunction
+wire        line_a = msg[3] ? (msg == 4'd9 || msg == 4'd10) : msg[2];
+
 // box: 21 characters + 4 px margins, two rows (text, bar); x doubled on wide pictures.
 // The hint's box fits its text: one or two lines of `chars` characters.
-//                                          TYPE CLOAD ~   TYPE LOG ~   TYPE LO ~   TYPE RUN ~
-wire  [4:0] line_b_len = (needpac ? 5'd5 : 5'd0) + (cmd == 2'd0 ? 5'd12 : cmd == 2'd2 ? 5'd9 : 5'd10);
-wire  [4:0] chars = !hint_on ? 5'd21 : needpac ? 5'd18 : line_b_len;
-wire        two   = !hint_on || needpac;               // a second row: the bar or line B
+wire  [4:0] chars = !hint_on ? 5'd21 : hint_len(msg);
+wire        two   = !hint_on || line_a;                // a second row: the bar or line B
 wire        dx = width >= 11'd512;
 wire        dy = height >= 11'd300;
 wire [10:0] box_w = ({3'd0, chars, 3'd0} + 11'd8) << dx;
@@ -182,37 +217,23 @@ wire [10:0] lx = (x - box_x) >> dx;                    // box-local, unscaled
 wire [10:0] ly = (y - box_y) >> dy;
 wire        in_box = enable && (show || hint_on) && x >= box_x && x < box_x + box_w && y >= box_y && y < box_y + box_h;
 
-// hint text, 18 characters a line ("~" is the Return arrow)
-localparam [8*18-1:0] HINT_A = "LOAD THE BASIC PAC";
-function automatic [8*18-1:0] hint_b(input np, input [1:0] c);
-	case ({np, c})
-		3'b000: hint_b = "TYPE CLOAD ~      ";
-		3'b001: hint_b = "TYPE LOG ~        ";
-		3'b010: hint_b = "TYPE LO ~         ";
-		3'b011: hint_b = "TYPE RUN ~        ";
-		3'b100: hint_b = "THEN TYPE CLOAD ~ ";
-		3'b101: hint_b = "THEN TYPE LOG ~   ";
-		3'b110: hint_b = "THEN TYPE LO ~    ";
-		default: hint_b = "THEN TYPE RUN ~   ";
-	endcase
-endfunction
-
 function automatic [5:0] glyph_ascii(input [7:0] ch);
 	case (ch)
 		"T": glyph_ascii = 6'd11; "A": glyph_ascii = 6'd12; "P": glyph_ascii = 6'd13; "E": glyph_ascii = 6'd14;
 		"L": glyph_ascii = 6'd19; "O": glyph_ascii = 6'd20; "D": glyph_ascii = 6'd21; "H": glyph_ascii = 6'd22;
 		"B": glyph_ascii = 6'd23; "S": glyph_ascii = 6'd24; "I": glyph_ascii = 6'd25; "C": glyph_ascii = 6'd26;
 		"Y": glyph_ascii = 6'd27; "N": glyph_ascii = 6'd28; "R": glyph_ascii = 6'd29; "G": glyph_ascii = 6'd30;
-		"U": glyph_ascii = 6'd31; "~": glyph_ascii = 6'd32;
+		"U": glyph_ascii = 6'd31; "~": glyph_ascii = 6'd32; "M": glyph_ascii = 6'd33; "K": glyph_ascii = 6'd34;
+		"0": glyph_ascii = 6'd0;
 		default: glyph_ascii = 6'd10;
 	endcase
 endfunction
 
 function automatic [5:0] hint_glyph(input row, input [4:0] col);
-	reg [8*18-1:0] line;
+	reg [8*W-1:0] line;
 	begin
-		line = (row == 0 && needpac) ? HINT_A : hint_b(needpac, cmd);
-		hint_glyph = col < 5'd18 ? glyph_ascii(line[8*(17 - col) +: 8]) : 6'd10;
+		line = (row == 0 && line_a) ? hint_a(msg) : hint_b(msg);
+		hint_glyph = col < W ? glyph_ascii(line[8*(W - 1 - col) +: 8]) : 6'd10;
 	end
 endfunction
 
@@ -275,6 +296,8 @@ function automatic [7:0] font(input [5:0] g, input [2:0] row);
 			6'd30: f = 64'h3C66606E66663C00;   // G
 			6'd31: f = 64'h6666666666663C00;   // U
 			6'd32: f = 64'h02022262FE602000;   // Return arrow
+			6'd33: f = 64'hC6EEFED6C6C6C600;   // M
+			6'd34: f = 64'h666C7870786C6600;   // K
 			default: f = 64'h0;
 		endcase
 		font = f[63 - row*8 -: 8];
@@ -287,7 +310,7 @@ wire  [4:0] col = tx[7:3];
 wire        row1 = ty >= 11'd12 && ty < 11'd20;      // the second row: bar, or the hint's line B
 wire  [5:0] g = hint_on ? hint_glyph(row1, col) : {1'b0, glyph_of(col)};
 wire  [7:0] frow = font(g, row1 ? ty[2:0] - 3'd4 : ty[2:0]);
-wire        text_on = (ty < 11'd8 || (hint_on && needpac && row1)) && tx < {3'd0, chars, 3'd0} && frow[3'd7 - tx[2:0]];
+wire        text_on = (ty < 11'd8 || (hint_on && line_a && row1)) && tx < {3'd0, chars, 3'd0} && frow[3'd7 - tx[2:0]];
 // bar: 128 px (64 steps of 2) from x 4, rows 16..23
 wire        bar_area = !hint_on && ly >= 11'd16 && ly < 11'd24 && lx >= 11'd4 && lx < 11'd132;
 wire        bar_fill = bar_area && ((lx - 11'd4) >> 1) < {4'd0, fill};
