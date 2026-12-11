@@ -24,7 +24,7 @@
 //                               THEN TYPE LOG <-'
 //
 // hint = {on, message}: 0-7 the tape's {needs the BASIC PAC first, command: 0 CLOAD, 1 LOG,
-// 2 LO, 3 RUN}, 8-12 the disk systems' (Sorcerer.sv). The box shrinks to the text.
+// 2 LO, 3 RUN}, 8-12 the disk systems', 14 TYPE GO <addr> (Sorcerer.sv). The box shrinks to the text.
 //-------------------------------------------------------------------------------------------------
 module sorc_tape_status
 (
@@ -43,8 +43,9 @@ module sorc_tape_status
 	input  wire        fast,            // turbo active
 	input  wire        cpu_ce,          // CPU clock enable pulses (clk_sys)
 	input  wire  [4:0] hint,            // next-step hint, shown while the bar is not
+	input  wire [15:0] addr,            // the address in TYPE GO <addr>
 
-	output reg  [45:0] status = 0,      // {hint[4:0], show, fast, fill[6:0], elapsed[15:0], total[15:0]}
+	output reg  [61:0] status = 0,      // {addr, hint[4:0], show, fast, fill[6:0], elapsed[15:0], total[15:0]}
 	output reg         req = 0,
 	input  wire        ack
 );
@@ -115,7 +116,7 @@ always @(posedge clk) begin
 	end
 
 	if (req == ack) begin
-		status <= {hint, moving && loaded, fast, fill, elapsed, total};
+		status <= {addr, hint, moving && loaded, fast, fill, elapsed, total};
 		req <= ~req;
 	end
 end
@@ -128,7 +129,7 @@ module sorc_tape_overlay
 	input  wire        clk,             // video clock
 	input  wire        ce_pix,
 	input  wire        enable,          // OSD Tape overlay On
-	input  wire [45:0] status,          // from sorc_tape_status
+	input  wire [61:0] status,          // from sorc_tape_status
 	input  wire        req,
 	output reg         ack = 0,
 	input  wire        hblank,
@@ -139,7 +140,7 @@ module sorc_tape_overlay
 
 // hold the last word taken across the clock domains
 reg  [2:0] req_s = 0;
-reg [45:0] st = 0;
+reg [61:0] st = 0;
 always @(posedge clk) begin
 	req_s <= {req_s[1:0], req};
 	if (req_s[2] != ack) begin st <= status; ack <= req_s[2]; end
@@ -151,6 +152,7 @@ wire [15:0] elapsed = st[31:16];
 wire [15:0] total   = st[15:0];
 wire        hint_on = st[45] && !show;
 wire  [3:0] msg     = st[44:41];
+wire [15:0] go_addr = st[61:46];
 
 // measure the active picture
 reg  [10:0] x = 0, y = 0, width = 512, height = 240;
@@ -189,6 +191,7 @@ function automatic [8*W-1:0] hint_b(input [3:0] m);
 		4'd9, 4'd10:
 		       hint_b = "THEN TYPE GO BC00 ~ ";
 		4'd11: hint_b = "MOUNT DISK A        ";
+		4'd14: hint_b = "TYPE GO #### ~      ";   // # = the address, a hex digit each
 		default: hint_b = "LOAD MONITOR ROM    ";
 	endcase
 endfunction
@@ -198,6 +201,7 @@ function automatic [4:0] hint_len(input [3:0] m);
 		4'd0: hint_len = 12;  4'd1: hint_len = 10;  4'd2: hint_len = 9;   4'd3: hint_len = 10;
 		4'd4, 4'd5, 4'd6, 4'd7: hint_len = 18;
 		4'd8: hint_len = 14;  4'd9: hint_len = 19;  4'd10: hint_len = 19; 4'd11: hint_len = 12;
+		4'd14: hint_len = 14;
 		default: hint_len = 16;
 	endcase
 endfunction
@@ -224,8 +228,16 @@ function automatic [5:0] glyph_ascii(input [7:0] ch);
 		"B": glyph_ascii = 6'd23; "S": glyph_ascii = 6'd24; "I": glyph_ascii = 6'd25; "C": glyph_ascii = 6'd26;
 		"Y": glyph_ascii = 6'd27; "N": glyph_ascii = 6'd28; "R": glyph_ascii = 6'd29; "G": glyph_ascii = 6'd30;
 		"U": glyph_ascii = 6'd31; "~": glyph_ascii = 6'd32; "M": glyph_ascii = 6'd33; "K": glyph_ascii = 6'd34;
-		"0": glyph_ascii = 6'd0;
+		"0": glyph_ascii = 6'd0;  "F": glyph_ascii = 6'd35;
 		default: glyph_ascii = 6'd10;
+	endcase
+endfunction
+
+function automatic [5:0] hex_glyph(input [3:0] n);
+	case (n)
+		4'hA: hex_glyph = 6'd12;  4'hB: hex_glyph = 6'd23;  4'hC: hex_glyph = 6'd26;
+		4'hD: hex_glyph = 6'd21;  4'hE: hex_glyph = 6'd14;  4'hF: hex_glyph = 6'd35;
+		default: hex_glyph = {2'd0, n};
 	endcase
 endfunction
 
@@ -233,7 +245,9 @@ function automatic [5:0] hint_glyph(input row, input [4:0] col);
 	reg [8*W-1:0] line;
 	begin
 		line = (row == 0 && line_a) ? hint_a(msg) : hint_b(msg);
-		hint_glyph = col < W ? glyph_ascii(line[8*(W - 1 - col) +: 8]) : 6'd10;
+		hint_glyph = col >= W ? 6'd10 :
+		             line[8*(W - 1 - col) +: 8] == "#" ? hex_glyph(go_addr[4'd15 - {col[1:0], 2'b00} -: 4]) :
+		             glyph_ascii(line[8*(W - 1 - col) +: 8]);
 	end
 endfunction
 
@@ -298,6 +312,7 @@ function automatic [7:0] font(input [5:0] g, input [2:0] row);
 			6'd32: f = 64'h02022262FE602000;   // Return arrow
 			6'd33: f = 64'hC6EEFED6C6C6C600;   // M
 			6'd34: f = 64'h666C7870786C6600;   // K
+			6'd35: f = 64'h7E60607860606000;   // F
 			default: f = 64'h0;
 		endcase
 		font = f[63 - row*8 -: 8];

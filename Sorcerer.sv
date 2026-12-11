@@ -868,6 +868,8 @@ video_freak video_freak
 //                             a start address in the header       TYPE LOG (loads and starts it)
 //                             no start address                    TYPE LO
 //   after a BASIC file        TYPE RUN, until Return is pressed
+//   after a file with no start address   TYPE GO <its load address>, until Return (not for 0001
+//                             boot sectors, 01B7 BASIC images or loads at BC00 and up)
 // with LOAD THE BASIC PAC above it when the tape is BASIC and no PAC is plugged in (with the PAC
 // the machine starts in BASIC, where CLOAD is typed). Nothing at any other position.
 // tools/sweep.py --hint types exactly these commands for every tape in the test corpus.
@@ -920,12 +922,16 @@ always @(posedge clk_sys) begin
 end
 
 wire        hint_run   = h_basic && h_past && !ret_seen;
+wire        hint_go    = h_cmd == 2'd2 && h_past && !ret_seen &&
+                         h_load != 16'h0001 && h_load != 16'h01B7 && h_load < 16'hBC00;
 wire  [4:0] tape_hint = (!tape_loaded || deck_play || !h_valid) ? 5'd0 :
                         h_start  ? {2'b10, h_pac && !pac_loaded, h_cmd} :
-                        hint_run ? {2'b10, 1'b0, 2'd3} : 5'd0;
+                        hint_run ? {2'b10, 1'b0, 2'd3} :
+                        hint_go  ? 5'd30 : 5'd0;
 
 // Disk hint, in the same box when there is no tape hint: what a disk system still needs before
-// it reaches CP/M. Shown from a reset until the first sector is read.
+// it reaches CP/M. Shown from a reset until the first sector is read, Return is pressed (the
+// command has been typed, or the user is doing something else) or a tape is mounted.
 //   Micropolis (boots from the Exidy monitor with GO BC00, the DiskBoot ROM's address)
 //     no DiskBoot ROM          LOAD DISKBOOT ROM / THEN TYPE GO BC00
 //     no disk in A             MOUNT DISK A / THEN TYPE GO BC00
@@ -935,7 +941,10 @@ wire  [4:0] tape_hint = (!tape_loaded || deck_play || !h_valid) ? 5'd0 :
 //     no disk in A             MOUNT DISK A
 // Nothing while a PAC is plugged in (the machine starts in it).
 reg         disk_used = 0;
-always @(posedge clk_sys) if (reset) disk_used <= 0; else if (sd_rd != 0) disk_used <= 1;
+always @(posedge clk_sys)
+	if (reset) disk_used <= 0;
+	else if (sd_rd != 0 || tape_loaded || (ps2_old != ps2_key[10] && ps2_key[9] && ps2_key[7:0] == 8'h5A))
+		disk_used <= 1;
 wire        dd_mon = dd_mon_loaded || mon_custom;
 wire  [4:0] disk_hint = (disk_used || pac_loaded) ? 5'd0 :
                         fdc_micropolis ? (!diskboot_ready  ? 5'd26 : !disk_mounted[0] ? 5'd25 : 5'd24) :
@@ -961,7 +970,7 @@ always @(posedge clk_sys) begin
 end
 
 // tape status bar (rtl/sorc_tape_overlay.sv)
-wire [45:0] tape_status;
+wire [61:0] tape_status;
 wire        tape_status_req, tape_status_ack;
 
 sorc_tape_status sorc_tape_status
@@ -981,6 +990,7 @@ sorc_tape_status sorc_tape_status
 	.fast     (turbo            ),
 	.cpu_ce   (tape_cpu_ce      ),
 	.hint     (hint             ),
+	.addr     (h_load           ),
 	.status   (tape_status      ),
 	.req      (tape_status_req  ),
 	.ack      (tape_status_ack  )

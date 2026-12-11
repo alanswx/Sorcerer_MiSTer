@@ -68,12 +68,15 @@ it stopped; `Rewind tape` or a new tape starts it over.
   |---|---|---|
   | BASIC (loads at 01D5, file type C2, or starts at C858 in the BASIC PAC) | `TYPE CLOAD ↵` | `TYPE RUN ↵`, until Return |
   | a start address in the header | `TYPE LOG ↵` (loads it and starts it) | nothing |
-  | no start address | `TYPE LO ↵` | nothing |
+  | no start address | `TYPE LO ↵` | `TYPE GO <load address> ↵`, until Return |
 
   A BASIC tape with no PAC plugged in adds `LOAD THE BASIC PAC` above it. A `.TAPE` file is
   read as it loads into the core, so its hint is there at once; a WAV is read as it plays, so
-  it only gets the `RUN` hint. In the simulator these commands load and start every tape in
-  the test corpus (`tools/sweep.py --hint`). `Tape overlay` Off hides the hint too.
+  it only gets the after-loading hints. The `GO` hint is left out for loads that are not a
+  program to start: 0001 (boot sectors), 01B7 (BASIC images) and BC00 and up (boot and PAC
+  images). In the simulator these commands load every good tape in the test corpus
+  (`tools/sweep.py --hint`), and `GO <load address>` starts Chomp (`chomp.tape`), DStar, Armored
+  Patrol, Air Traffic Control and Level II BASIC. `Tape overlay` Off hides the hint too.
 - Mounting a tape says **Tape ready (rewound)** in the OSD, or **Tape format not supported**
   for a `.TAPE` file with no tape header in it or a WAV the player can't read.
 - A real cassette player can be connected to the line-in (ADC) of the I/O board; the core uses it
@@ -133,7 +136,8 @@ saved to the disk), as on the real machine and in MAME. The Digitrio controller 
 
 ### Disk hints
 
-Until a disk system has read its first sector after a reset, the box at the bottom of the screen
+Until a disk system has read its first sector after a reset (or Return is pressed, or a tape
+is mounted: the user is doing something else), the box at the bottom of the screen
 says what it still needs (`Tape overlay` Off hides it; a tape's hint comes first):
 
 | FDC | missing | hint |
