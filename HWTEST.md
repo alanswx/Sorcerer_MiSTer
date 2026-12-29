@@ -1,5 +1,26 @@
 # Hardware tests
 
+## 2026-12-29 (7), Micropolis writes, MiSTer 14
+
+Core: `releases/Sorcerer_20261229.rbf` (md5 301637e74c38d0cb36c8ee3cee8ca43a), seed 1: timing met
+(setup +0.358 ns on the HDMI clock, hold +0.253 ns), 30% of the logic. Changes since (6): Micropolis
+sector write (command 80h), write protect (BE01 bit 4), a head position per drive, read-only flag
+per drive, drives C and D select as empty (they were A and B). Scratch copies of the JSorcerer and
+fruit-bat disks; the images were copied back from the SD card and checked on the Mac (sync, track,
+sector, checksum of all 1232 sectors, and which sectors changed). Screenshots `hwtest_20261229/mpw_*`.
+
+| # | test | result |
+|---|---|---|
+| 1 | `FORMAT` drive B, a disk whose track 11 was never formatted | OK: 77 tracks of E5, 0 bad sectors (20 before), disk A unchanged (`mpw_format2.png`) |
+| 2 | `PIP B:=MBASIC.COM[V]` (24 KB) | OK: 95 data sectors, the same as the source (`mpw_dirb.png`) |
+| 3 | `SAVE 2 B:P.COM`, `SAVE 2 Q.COM`, `SAVE 1 B:R.COM`, then reload the core | OK: files on the right disks, only the expected sectors changed (`mpw_ab*.png`) |
+| 4 | Drive B's image read-only on the SD card (`chmod a-w`), A writable | OK: `B DRV: ERR CODE=B` and B unchanged; the next `SAVE` to A works (`mpw_wp.png`) |
+| 5 | DreamDisk: `SAVE 4 ZTEST.COM` on a copy | OK (`mpw_dd.png`) |
+| 6 | Chomp `.tape`, `LO`, `GO 0100` | OK (`mpw_tape.png`) |
+
+Simulator: the same, plus a write to C with a disk in A (A unchanged; CP/M waits for the missing
+drive until a reset) and an OSD reset after a write (nothing written).
+
 ## 2026-12-29 (6), release 20261211, MiSTer 14
 
 Core: `releases/Sorcerer_20261211.rbf` (md5 663d7889042a79de4873c03ba93c1d0a). Driven with

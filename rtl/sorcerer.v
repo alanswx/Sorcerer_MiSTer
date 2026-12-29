@@ -84,10 +84,10 @@ module sorcerer #(
 	input         TAPE_RX_BIT,
 
 	input   [3:0] DISK_MOUNTED,
-	input         DISK_READONLY,
+	input   [3:0] DISK_READONLY,          // per drive
 	output reg    DISK_REQ,
 	output reg    DISK_WRITE,
-	output reg    DISK_WRITE_COMMIT,
+	output reg    DISK_WRITE_COMMIT = 0,  // toggles: write the sector buffer back
 	input         DISK_ACK,
 	output        DISK_WAIT,
 	output  [1:0] DISK_DRIVE,
@@ -442,6 +442,14 @@ reg         micro_pending = 0;
 reg         micro_ready = 0;
 reg         micro_inv = 0;
 reg         micro_data_armed = 0;
+// Micropolis sector write. The BIOS finds the sector on BE00 (which loads it into the buffer), sends
+// command 80h, waits for BE01 bit 7 and writes the raw 270 bytes to BE02: FF, track, sector, 10
+// zeros, 256 data, checksum. The bytes replace the buffered sector, and the last one writes the
+// buffer's SD blocks back (the CPU waits). Then the BIOS reads the sector again to verify it.
+reg         micro_buf_valid = 0;      // the buffer holds disk_req_sector of the selected drive and track
+reg         micro_writing = 0;
+reg         micro_commit_pending = 0;
+reg   [6:0] micro_drv_track[4];       // each drive's own head position
 reg         micro_status_wait_done = 0;
 reg         micro_status_wait_active = 0;
 reg   [7:0] micro_status0_latch = 8'h00;
@@ -482,15 +490,19 @@ wire        fdc_ini_writeback = FDC_DREAMDISK & fdc_ini_data_valid & mem_write_c
 wire        fdc_nmi_ack = m1_fetch && (cpu_addr == 16'h0066);
 wire        fdc_intrq_nmi_source = fdc_intrq_nmi_safe & (fdc_intrq_nmi_pending | fdc_intrq_nmi_rise);
 wire        fdc_nmi_source = fdc_drq_nmi_pending | fdc_intrq_nmi_source;
+// Drives A and B only. C and D select as empty drives: they must not fall back to A and B, or
+// FORMAT C would erase the disk in A.
+wire        micro_mounted = DISK_MOUNTED[disk_drive] & ~disk_drive[1];
+wire        micro_wprot = micro_mounted & DISK_READONLY[disk_drive];
 wire        microsel = FDC_MICROPOLIS & rfsh_n & ~mreq_n & (cpu_addr[15:2] == 14'b10111110000000); // BE00-BE03
 wire        micro_data_port_read = microsel & ~rd_n & cpu_addr[1] & micro_ready;
 wire        micro_data_wait = 1'b0;
 wire        micro_data_read = micro_data_port_read;
-wire        disk_req_active = micro_pending | fdc_read_pending |
+wire        disk_req_active = micro_pending | micro_commit_pending | fdc_read_pending |
                                 fdc_write_prepare_pending | fdc_write_commit_pending;
 wire  [1:0] disk_wait_drive = disk_req_active ? disk_req_drive : disk_drive;
 wire        micro_status_wait = micro_status_wait_active &
-                                DISK_MOUNTED[disk_wait_drive] & !micro_status_wait_done;
+                                DISK_MOUNTED[disk_wait_drive] & ~disk_wait_drive[1] & !micro_status_wait_done;
 assign      DISK_DRIVE = disk_req_active ? disk_req_drive : disk_drive;
 assign      DISK_SIDE = disk_req_active ? disk_req_side : disk_side;
 assign      DISK_TRACK = disk_req_active ? disk_req_track : disk_track;
@@ -498,8 +510,8 @@ assign      DISK_SECTOR = disk_req_active ? disk_req_sector : disk_sector;
 assign      DISK_SECTOR_1024 = FDC_DREAMDISK &&
                                (fdc_read_pending | fdc_write_prepare_pending |
                                 fdc_write_collecting | fdc_write_commit_pending);
-assign      DISK_BUF_ADDR = microsel ? {1'b0, micro_pos} : fdc_pos;
-assign      DISK_WAIT = micro_pending | fdc_read_pending |
+assign      DISK_BUF_ADDR = (microsel | micro_writing) ? {1'b0, micro_pos} : fdc_pos;
+assign      DISK_WAIT = micro_pending | micro_commit_pending | fdc_read_pending |
                         fdc_write_prepare_pending | fdc_write_commit_pending |
                         micro_status_wait |
                         micro_data_wait;
@@ -540,7 +552,8 @@ wire  [6:0] micro_step_track = cpu_dout[0] ? ((disk_track != 7'd76) ? (disk_trac
 wire  [7:0] micro_step_status = 8'hA0 | ((micro_step_track == 7'd0) ? 8'h08 : 8'h00);
 wire  [7:0] micro_status0_next = (micro_status & 8'h80) | {4'h0, micro_next_sector};
 wire  [7:0] micro_status1_base = micro_status | ((disk_track == 7'd0) ? 8'h08 : 8'h00);
-wire  [7:0] micro_status1_value = micro_status1_base | {7'b0000000, disk_drive};
+// bit 4: write protected (the BIOS tests it before a write)
+wire  [7:0] micro_status1_value = micro_status1_base | {3'b000, micro_wprot, 2'b00, disk_drive};
 wire  [7:0] micro_status0_value = micro_status_wait_active ? micro_status0_latch :
                                   ((micro_status & 8'h80) | {4'h0, micro_status_out});
 wire  [7:0] micro_in = cpu_addr[1] ? (micro_ready ? DISK_BUF_DOUT : 8'h00) :
@@ -562,6 +575,7 @@ always @(posedge CLK12) begin
 	reg micro_rd_d;
 	reg micro_wr;
 	reg micro_wr_d;
+	reg micro_wr_data;
 
 	disk_ack_meta <= DISK_ACK;
 	disk_ack_sync <= disk_ack_meta;
@@ -633,6 +647,13 @@ always @(posedge CLK12) begin
 		micro_ready <= 0;
 		micro_inv <= 0;
 		micro_data_armed <= 0;
+		micro_buf_valid <= 0;
+		micro_writing <= 0;
+		micro_commit_pending <= 0;
+		micro_drv_track[0] <= 0;
+		micro_drv_track[1] <= 0;
+		micro_drv_track[2] <= 0;
+		micro_drv_track[3] <= 0;
 		micro_status_wait_done <= 0;
 		micro_status_wait_active <= 0;
 		micro_status0_latch <= 0;
@@ -646,7 +667,7 @@ always @(posedge CLK12) begin
 		disk_req_sector <= 0;
 		DISK_REQ <= 0;
 		DISK_WRITE <= 0;
-		DISK_WRITE_COMMIT <= 0;
+		// DISK_WRITE_COMMIT keeps its level: a reset that toggled it would write the buffer back
 		DISK_BUF_WR <= 0;
 		DISK_BUF_DIN <= 0;
 	end else begin
@@ -709,7 +730,26 @@ always @(posedge CLK12) begin
 			fdc_intrq <= 0;
 			fdc_intrq_nmi_pending <= 0;
 		end
+		// command 80h: bytes written to BE02/BE03
+		if (micro_wr & ~micro_wr_d & cpu_addr[1] & micro_writing) begin
+			DISK_BUF_DIN <= cpu_dout;
+			DISK_BUF_WR <= 1;
+		end
+		if (micro_wr_d & ~micro_wr & micro_wr_data & micro_writing) begin
+			if (micro_pos != 9'd269) micro_pos <= micro_pos + 1'd1;
+			else begin
+				micro_writing <= 0;
+				micro_commit_pending <= 1;
+				DISK_WRITE_COMMIT <= ~DISK_WRITE_COMMIT;
+			end
+		end
+		if ((disk_ack_sync ^ disk_ack_last) & micro_commit_pending) begin
+			micro_commit_pending <= 0;
+			micro_pos <= 0;
+		end
+
 		if ((disk_ack_sync ^ disk_ack_last) & micro_pending) begin
+			micro_buf_valid <= 1;
 			micro_pos <= 0;
 			micro_pending <= 0;
 			micro_ready <= 1;
@@ -732,9 +772,11 @@ always @(posedge CLK12) begin
 					micro_inv <= ~micro_inv;
 					micro_pos <= 0;
 					micro_ready <= 0;
+					micro_writing <= 0;
+					micro_buf_valid <= 0;
 					fdc_sector <= {4'h0, micro_next_sector};
 					fdc_track <= {1'b0, disk_track};
-					if (DISK_MOUNTED[disk_drive]) begin
+					if (micro_mounted) begin
 						disk_sector <= micro_raw_sector;
 						disk_req_drive <= disk_drive;
 						disk_req_track <= disk_track;
@@ -750,11 +792,15 @@ always @(posedge CLK12) begin
 		end
 
 		if (micro_wr & ~micro_wr_d) begin
+			micro_wr_data <= cpu_addr[1];
 			if (!cpu_addr[1]) begin
+				micro_writing <= 0;           // a command ends a write that was not completed
 				case (cpu_dout[7:5])
 					3'd1: begin
-						disk_drive <= cpu_dout[0];
-						micro_status <= 8'hA0 | (disk_track == 0 ? 8'h08 : 8'h00);
+						disk_drive <= cpu_dout[1:0];
+						disk_track <= micro_drv_track[cpu_dout[1:0]];
+						if (disk_drive != cpu_dout[1:0]) micro_buf_valid <= 0;
+						micro_status <= 8'hA0 | (micro_drv_track[cpu_dout[1:0]] == 0 ? 8'h08 : 8'h00);
 					end
 					3'd3: begin
 						if (cpu_dout[0]) begin
@@ -762,7 +808,17 @@ always @(posedge CLK12) begin
 						end else begin
 							if (disk_track != 0) disk_track <= disk_track - 1'd1;
 						end
+						micro_drv_track[disk_drive] <= micro_step_track;
+						micro_buf_valid <= 0;
 						micro_status <= micro_step_status;
+					end
+					3'd4: begin
+						micro_status <= 8'hA0 | (disk_track == 0 ? 8'h08 : 8'h00);
+						if (micro_buf_valid && !micro_wprot) begin
+							micro_writing <= 1;
+							micro_ready <= 0;
+							micro_pos <= 0;
+						end
 					end
 					3'd5: begin
 						// Command group 5 resets the sector phase and byte position.
@@ -921,7 +977,7 @@ always @(posedge CLK12) begin
 							fdc_read_pending <= 0;
 							fdc_write_collecting <= 0;
 							fdc_write_commit_pending <= 0;
-							if (fdc_ready && fdc_dream_valid_sector && !DISK_READONLY) begin
+							if (fdc_ready && fdc_dream_valid_sector && !DISK_READONLY[fdc_drive]) begin
 								disk_drive <= fdc_drive;
 								disk_side <= fdc_side;
 								disk_track <= fdc_track[6:0];
@@ -940,8 +996,8 @@ always @(posedge CLK12) begin
 							end else begin
 								fdc_busy <= 0;
 								fdc_write_prepare_pending <= 0;
-								fdc_not_found <= !DISK_READONLY;
-								fdc_write_protect <= DISK_READONLY;
+								fdc_not_found <= !DISK_READONLY[fdc_drive];
+								fdc_write_protect <= DISK_READONLY[fdc_drive];
 								fdc_intrq <= FDC_DREAMDISK;
 								fdc_intrq_nmi_pending <= FDC_DREAMDISK;
 								DISK_WRITE <= 0;

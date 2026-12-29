@@ -1,6 +1,6 @@
 # TODO
 
-State: `releases/Sorcerer_20261211.rbf`, branch `integrate`, on https://github.com/alanswx/Sorcerer_MiSTer
+State: `releases/Sorcerer_20261229.rbf`, branch `integrate`, on https://github.com/alanswx/Sorcerer_MiSTer
 (public fork of JasonA-dev/Sorcerer_MiSTer). Hardware results are in `HWTEST.md`.
 
 ## Release
@@ -8,10 +8,11 @@ State: `releases/Sorcerer_20261211.rbf`, branch `integrate`, on https://github.c
 - [ ] Agree the route with JasonA: PR to his repo, or a MiSTer-devel repo
 - [ ] Tell PaulSpek what became of his draft PRs (#2, #4, #7-#11 are in or ported; #6 replaced by
       the WAV deck; #1 is README text, out of date)
-- [ ] New tester pack: the last one (2026-12-04) is three releases behind
+- [ ] New tester pack: the last one (2026-12-04) is four releases behind
 
 ## Features
-- [ ] Micropolis writes (read-only now: CP/M reports `RDAFTWR ERR`)
+- [x] Micropolis writes: command 80h, write protect, a head position per drive (HWTEST (7))
+- [ ] Micropolis drives C and D (the BIOS and FORMAT know four; the core has A and B), optional
 - [ ] `.SNP` snapshots (MAME z80bin)
 - [ ] Digitrio disk controller (MAME `sorcererb`), optional
 

@@ -15,6 +15,7 @@
 //   bin:FILE           OSD Load BIN (index 1)      tape:FILE OSD Tape (.tape or .wav, index 2)
 //   pac:FILE           OSD Load PAC (index 3)      mon:FILE  OSD Load Monitor (index 5)
 //   diskboot:FILE      OSD Load DiskBoot (index 4) disk:N:FILE mount FILE as drive N (0-3)
+//   diskro:N:FILE      the same, write protected
 //   play:FILE.wav      play a WAV into UART_RXD (serial input) in real time; playend waits for its end
 //   serial:BAUD        set a UART mode at BAUD (0 = none); the core's serial output prints as [ser] lines
 //   sersend:TEXT       send TEXT on the serial input, 8N1 (\\n = CR)
@@ -570,7 +571,9 @@ int main(int argc, char** argv) {
       if (arg == "normal") top->status |= 1u << 9; else top->status &= ~(1u << 9);
     } else if (act == "rewind") {
       top->status |= 1u << 10; for (int i = 0; i < 100; i++) tick(); top->status &= ~(1u << 10);
-    } else if (act == "disk") {
+    } else if (act == "disk" || act == "diskro") {
+      while (mount_mask) tick();      // img_readonly goes with this mount only
+      top->img_readonly = act == "diskro";
       int n = atoi(arg.c_str()); std::string p = arg.substr(arg.find(':') + 1);
       disk[n] = read_file(p); disk_path[n] = p;
       top->img_size = disk[n].size(); mount_mask |= 1 << n; mount_pulse = 4;

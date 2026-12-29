@@ -108,8 +108,10 @@ The Sorcerer draws 64 x 30 characters of 8 x 8 pixels: 512 x 240 at 12.64 MHz.
 3. `Disk A`: a Micropolis image (77 tracks x 16 sectors x 270 bytes, 332640 bytes).
 4. In the monitor: `GO BC00`.
 
-The controller is at `BE00-BE03`; DiskBoot maps over `BC00-BFFF`. Micropolis disks are
-**read-only** for now: CP/M reports `RDAFTWR ERR` on a write.
+The controller is at `BE00-BE03`; DiskBoot maps over `BC00-BFFF`. Disks are read and **write**:
+each sector goes back to the image on the SD card as soon as it is written. An image file that is
+read-only on the SD card is a write-protected disk (CP/M shows `ERR CODE=B`). `FORMAT` writes a
+whole disk, so keep a copy of images you care about. The controller has drives A and B only.
 
 Backspace deletes in this CP/M (1.42), but CP/M 1.4 shows a deleted character again instead of
 erasing it, as on the real machine: `DIX`, Backspace, `R` shows `DIXXR` and runs `DIR`. Ctrl+R

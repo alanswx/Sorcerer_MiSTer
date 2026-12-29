@@ -358,6 +358,7 @@ wire  [7:0] disk_buf_dout;
 wire        disk_buf_cpu_wr;
 wire  [7:0] disk_buf_cpu_din;
 reg   [3:0] disk_mounted = 0;
+reg   [3:0] disk_readonly = 0;          // img_readonly is only valid at that drive's img_mounted
 reg   [8:0] disk_base = 0;
 reg         disk_ack_tgl = 0;
 reg         disk_busy = 0;
@@ -438,10 +439,10 @@ always @(posedge clk_sys) begin
 	end
 	if (disk_commit_sync ^ disk_commit_last) disk_commit_pending <= 1;
 
-	if (img_mounted[0]) disk_mounted[0] <= 1;
-	if (img_mounted[1]) disk_mounted[1] <= 1;
-	if (img_mounted[2]) disk_mounted[2] <= 1;
-	if (img_mounted[3]) disk_mounted[3] <= 1;
+	if (img_mounted[0]) begin disk_mounted[0] <= 1; disk_readonly[0] <= img_readonly; end
+	if (img_mounted[1]) begin disk_mounted[1] <= 1; disk_readonly[1] <= img_readonly; end
+	if (img_mounted[2]) begin disk_mounted[2] <= 1; disk_readonly[2] <= img_readonly; end
+	if (img_mounted[3]) begin disk_mounted[3] <= 1; disk_readonly[3] <= img_readonly; end
 
 	if (disk_busy && sd_ack[disk_active_drive] && sd_buff_wr) begin
 		if (sd_buff_addr[10:0] == disk_end_addr)
@@ -741,7 +742,7 @@ sorcerer sorcerer (
 	.TAPE_RX_BIT(file_line),
 
 	.DISK_MOUNTED(core_disk_mounted),
-	.DISK_READONLY(img_readonly),
+	.DISK_READONLY(disk_readonly),
 	.DISK_REQ(disk_req),
 	.DISK_WRITE(disk_write),
 	.DISK_WRITE_COMMIT(disk_write_commit),
