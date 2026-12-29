@@ -1,5 +1,29 @@
 # Hardware tests
 
+## 2026-12-29 (6), release 20261211, MiSTer 14
+
+Core: `releases/Sorcerer_20261211.rbf` (md5 663d7889042a79de4873c03ba93c1d0a). Driven with
+`MISTER=mister14 tools/hw126.py`. Changes since (5): `boot1.rom` as the DreamDisk monitor, RS-232
+on the MiSTer UART, disk hints, `TYPE GO <load address>`. Screenshots `hwtest_20261229/`.
+
+| # | test | result |
+|---|---|---|
+| 1 | Chomp `.tape`: `LO` as the hint says, then `GO 0100` | OK: loads at x6, hint `TYPE GO 0100 ↵`, game runs, hint gone (`chomp_hint/mid/go_hint/go_run.png`) |
+| 2 | Chomp with `LOG` instead of the hinted `LO` | Game runs, but `TYPE GO 0100 ↵` was on screen over it (`chomp_run.png`) |
+| 3 | BASIC PAC: `PRINT 2+2`, `PRINT "_~^&()=+:*"` | OK (`pac1/pac2.png`) |
+| 4 | PAC + Wumpus WAV, `CLOAD`, `RUN` | OK when typed 16 s after the MGL starts (`w3_*.png`); see below |
+| 5 | Galaxians WAV, `LOG` | OK: game runs (`galx_*.png`) |
+| 6 | Micropolis: DiskBoot ROM, disk1.dsk, `GO BC00`, `DIR` | OK (`mp_dir.png`); `MOUNT DISK A` hint shown before the MGL had mounted the disk (`mp_hint.png`) |
+| 7 | DreamDisk, monitor from `boot1.rom`, copy of the master disk | OK: boots by itself; `SAVE 4 ZTEST.COM` is there after a core reload (`dd_*.png`) |
+| 8 | TV Mode NTSC + Keyboard Sorcerer, BASIC `PRINT "^=+"` typed by position | OK (`ntsc_sorckbd.png`); the NTSC signal itself was not looked at |
+
+Test 4 failed twice when typing began 8 s after the MGL: once nothing typed arrived, even 20 s
+later, and once only `PRINT ` of `PRINT 2+2` did (`w2_*.png`). Probably Main was still sending the
+2.5 MB WAV and the test's virtual keyboard was removed before Main read its key releases. That
+cause is not proven.
+
+Not covered: RS-232, and everything that needs eyes, ears or a real keyboard (see `TODO.md`).
+
 ## 2026-12-03 (5), tape hint, remembered Monitor ROM, OSD rows, MiSTer 192
 
 Core: `releases/Sorcerer_20261203.rbf` (md5 e0714d2c3482e152f3039f0670fbf952), seed 2: timing
