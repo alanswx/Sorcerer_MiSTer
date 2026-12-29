@@ -12,10 +12,11 @@
 //                      \c Caps Lock); characters are typed as on the --kbd layout
 //   shot:FILE.png      save the current frame
 //   text:FILE          write the screen as text (64x30)
-//   bin:FILE           OSD Load BIN (index 1)      tape:FILE OSD Tape (.tape or .wav, index 2)
+//   bin:FILE           OSD Load BIN/SNP (index 1)    tape:FILE OSD Tape (.tape or .wav, index 2)
 //   pac:FILE           OSD Load PAC (index 3)      mon:FILE  OSD Load Monitor (index 5)
 //   diskboot:FILE      OSD Load DiskBoot (index 4) disk:N:FILE mount FILE as drive N (0-3)
 //   diskro:N:FILE      the same, write protected
+//   snapchk:FILE.snp   load a snapshot and compare the registers and memory with the file at the restart
 //   play:FILE.wav      play a WAV into UART_RXD (serial input) in real time; playend waits for its end
 //   serial:BAUD        set a UART mode at BAUD (0 = none); the core's serial output prints as [ser] lines
 //   sersend:TEXT       send TEXT on the serial input, 8N1 (\\n = CR)
@@ -539,7 +540,7 @@ int main(int argc, char** argv) {
       // (F2 "TA*WAV": .tape 0, .wav 1; F3 "ROMBIN": .rom 0, .bin 1)
       std::string ext = arg.size() > 4 ? arg.substr(arg.size() - 4) : "";
       for (auto& ch : ext) ch = tolower(ch);
-      if ((idx == 2 && ext == ".wav") || (idx == 3 && ext == ".bin")) idx |= 1 << 6;
+      if ((idx == 2 && ext == ".wav") || (idx == 3 && ext == ".bin") || (idx == 1 && ext == ".snp")) idx |= 1 << 6;
       dlq.push_back({idx, read_file(arg)});
       while (!dlq.empty()) run_frame();
     } else if (act == "play") {
@@ -577,6 +578,33 @@ int main(int argc, char** argv) {
       int n = atoi(arg.c_str()); std::string p = arg.substr(arg.find(':') + 1);
       disk[n] = read_file(p); disk_path[n] = p;
       top->img_size = disk[n].size(); mount_mask |= 1 << n; mount_pulse = 4;
+    } else if (act == "snapchk") {
+      auto f = read_file(arg); const uint8_t* h = f.data(); const uint8_t* m = h + 28;
+      dlq.push_back({1 | 1 << 6, f});
+      while (top->snap_on) tick();                 // an earlier snapshot is let go first
+      uint64_t lim = cycles + 60000000;
+      while (!top->snap_on && cycles < lim) tick();
+      for (int i = 0; i < 5; i++) tick();          // the registers go in on the next clk12
+      int bad = top->snap_on ? 0 : 1;
+      // A F A' F' I R SP PC BC DE HL IX BC' DE' HL' IY, low byte first
+      static const uint8_t at[26] = {22, 21, 8, 7, 0, 20, 23, 24, 26, 27, 13, 14, 11, 12, 9, 10, 17, 18, 5, 6, 3, 4, 1, 2, 15, 16};
+      for (int i = 0; i < 26; i++) {
+        uint8_t v = top->cpu_regs[i / 4] >> (8 * (i % 4));
+        if (v != h[at[i]]) { printf("snapchk: register byte %d is %02X, file %02X\n", i, v, h[at[i]]); bad++; }
+      }
+      int iff = (top->cpu_regs[6] >> 16) & 15, want = (h[25] & 3) | ((h[19] & 3) ? 4 : 0) | ((h[19] & 4) ? 8 : 0);
+      if (iff != want) { printf("snapchk: IFF/IM %X, file %X\n", iff, want); bad++; }
+      int n[4] = {0, 0, 0, 0};
+      for (unsigned a = 0; a < 0x10000; a++) {
+        top->ram_raddr = a; top->vram_raddr = a & 0x7FF; top->eval();
+        if (a < 0xE000 && top->ram_rdata != m[a]) n[0]++;
+        if (a >= 0xC000 && a < 0xF000 && top->srom_rdata != m[a]) n[1]++;
+        if (a >= 0xF000 && a < 0xF800 && top->vram_rdata != m[a]) n[2]++;
+        if (a >= 0xFC00 && top->pcg_rdata != m[a]) n[3]++;
+      }
+      printf("[%6d] snapchk: PC %04X, %d register errors, bytes wrong: RAM %d ROMs %d screen %d characters %d\n", frame,
+             (top->cpu_regs[2] & 0xFFFF), bad, n[0], n[1], n[2], n[3]);
+      if (bad || n[0] || n[1] || n[2] || n[3]) rc = 3;
     } else if (act == "reset") {
       top->status |= 1; for (int i = 0; i < 1000; i++) tick(); top->status &= ~1u;
     } else if (act == "pc") printf("PC=%04X\n", top->cpu_pc);

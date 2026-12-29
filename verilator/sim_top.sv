@@ -56,6 +56,10 @@ module sim_top
 	output      [7:0] vram_rdata,
 	input      [15:0] ram_raddr,
 	output      [7:0] ram_rdata,
+	output      [7:0] pcg_rdata,      // character RAM at vram_raddr[9:0]
+	output      [7:0] srom_rdata,     // the snapshot's ROMs at ram_raddr
+	output            snap_on,
+	output    [211:0] cpu_regs,
 	output     [15:0] cpu_pc,
 	output     [15:0] cpu_iy,
 	output      [7:0] cpu_acc,
@@ -178,6 +182,10 @@ assign vga_de = ~(emu.hbl | emu.vbl);
 
 assign vram_rdata = emu.sorcerer.vram[vram_raddr];
 assign ram_rdata  = emu.ram.mem[ram_raddr];
+assign pcg_rdata  = emu.sorcerer.charram[vram_raddr[9:0]];
+assign srom_rdata = emu.sorcerer.snap_rom[ram_raddr[13:0]];
+assign snap_on    = emu.snap_on;
+assign cpu_regs   = emu.sorcerer.cpu_reg;
 assign cpu_pc     = emu.sorcerer.cpu_reg[79:64];
 assign cpu_iy     = emu.sorcerer.cpu_reg[207:192];
 assign cpu_acc    = emu.sorcerer.cpu_reg[7:0];

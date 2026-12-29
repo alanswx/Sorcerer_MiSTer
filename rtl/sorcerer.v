@@ -78,6 +78,15 @@ module sorcerer #(
 	input         DL_PAC,
 	input         DL_DISKBOOT,
 	output        DL_CLEAR_BUSY,
+	// .SNP snapshot (rtl/sorc_snap.sv, DL_CLK)
+	input         SNAP_HOLD,
+	input   [7:0] SNAP_WE,
+	input  [15:0] SNAP_ADDR,
+	input   [7:0] SNAP_DATA,
+	input [211:0] SNAP_REGS,
+	input         SNAP_PAC,
+	input         SNAP_MON,
+	output reg    SNAP_ON = 0,    // the machine runs from a snapshot (until a reset)
 	output        DISKBOOT_READY,
 	input         UNL_PAC,
 	input         TAPE_RX_ACTIVE, // a .TAPE file feeds the UART receive line instead of the separator
@@ -249,7 +258,12 @@ assign      dl = vsteal ? tb[9:0] : {dl_r, vcnt[2:0]};
 reg   [7:0] quick_wr;
 reg  [15:0] quick_addr;
 reg   [7:0] quick_data;
-wire        quick_vram_wr = quick_mem_active & (|quick_wr) & (quick_addr[15:11] == 5'b11110);
+// the loaders' memory bus: Load BIN, or a snapshot
+wire        ld_wr   = SNAP_HOLD ? |SNAP_WE  : |quick_wr;
+wire [15:0] ld_addr = SNAP_HOLD ? SNAP_ADDR : quick_addr;
+wire  [7:0] ld_data = SNAP_HOLD ? SNAP_DATA : quick_data;
+wire        quick_vram_wr = quick_mem_active & ld_wr & (ld_addr[15:11] == 5'b11110);
+wire        snap_pcg_wr = SNAP_HOLD & ld_wr & (&ld_addr[15:10]);    // FC00-FFFF
 
 // VRAM test pattern
 initial begin
@@ -280,20 +294,22 @@ end
 
 always @(posedge CLK12) begin
 	vram_cpu_q <= vram_c[cpu_addr[10:0]];
-	if (quick_vram_wr) vram_c[quick_addr[10:0]] <= quick_data;
+	if (quick_vram_wr) vram_c[ld_addr[10:0]] <= ld_data;
 	else if ((!cpu_cs1 | !cpu_cs2) & !write_n) vram_c[tb[10:0]] <= cpu_dout;
 	charram_cpu_q <= charram_c[cpu_addr[9:0]];
-	if ((!cpu_cs4 & !write_n) | (pcgsel & ~wr_n)) charram_c[dl[9:0]] <= cpu_dout;
+	if (snap_pcg_wr) charram_c[ld_addr[9:0]] <= ld_data;
+	else if ((!cpu_cs4 & !write_n) | (pcgsel & ~wr_n)) charram_c[dl[9:0]] <= cpu_dout;
 	charrom_cpu_q <= charrom_c[cpu_addr[9:0]];
 end
 
 always @(posedge CLK12) begin
 	vram_dout <= vram[tb[10:0]];
-	if (quick_vram_wr) vram[quick_addr[10:0]] <= quick_data;
+	if (quick_vram_wr) vram[ld_addr[10:0]] <= ld_data;
 	else if ((!cpu_cs1 | !cpu_cs2) & !write_n) vram[tb[10:0]] <= cpu_dout;
 	charrom_q <= charrom[dl[9:0]];
 	charram_q <= charram[dl[9:0]];
-	if ((!cpu_cs4 & !write_n) | (pcgsel & ~wr_n)) charram[dl[9:0]] <= cpu_dout;
+	if (snap_pcg_wr) charram[ld_addr[9:0]] <= ld_data;
+	else if ((!cpu_cs4 & !write_n) | (pcgsel & ~wr_n)) charram[dl[9:0]] <= cpu_dout;
 	if (cen6 & buffload) dl_r[10:3] <= vram_dout; //5d
 	if (cen6 & buffload & ~ihb & ~vsteal)
 		char_shift <= !cs3 ? charrom_q : charram_q;
@@ -304,8 +320,9 @@ end
 assign VIDEO = char_shift[7]; // 8d
 
 // cpu
+reg         snap_rst = 0;             // a snapshot is loading: the CPU starts from its registers
 T80s T80 (
-	.RESET_n(~RESET),
+	.RESET_n(~(RESET | snap_rst)),
 	.CLK(CLK12),
 	.CEN(cpu_cen),
 	.WAIT_n(~(DL_WAIT | DISK_WAIT)),
@@ -378,7 +395,20 @@ always @(posedge DL_CLK) begin : ROM_DL
 end
 
 reg         pac_loaded = 0;
-assign      PAC_LOADED = pac_loaded;
+// A snapshot runs on its own ROM PAC (C000-DFFF) and monitor (E000-EFFF): some were saved inside
+// another monitor version or PAC than the ones plugged in. They are kept apart from those, which
+// are back after a reset.
+reg   [7:0] snap_rom[12288];
+reg   [7:0] snap_rom_dout = 0;
+reg         snap_unl = 0;             // Unload PAC since
+always @(posedge DL_CLK) begin
+	if (SNAP_HOLD & SNAP_WE[7] & (SNAP_ADDR[15:14] == 2'b11) & (SNAP_ADDR[13:12] != 2'b11)) snap_rom[SNAP_ADDR[13:0]] <= SNAP_DATA;
+	if (SNAP_HOLD) snap_unl <= 0;
+	else if (UNL_PAC) snap_unl <= 1;
+end
+always @(posedge CLK12) snap_rom_dout <= snap_rom[cpu_addr[13:0]];
+wire        pac_present = SNAP_ON ? SNAP_PAC & ~snap_unl : pac_loaded;
+assign      PAC_LOADED = pac_present;
 
 always @(posedge DL_CLK) begin : PAC_DL
 	if (DL_WE & DL_PAC) begin
@@ -392,6 +422,8 @@ reg         romen = 1;
 always @(posedge CLK12) begin
 	if (RESET)
 		romen <= 1;
+	else if (snap_rst)
+		romen <= 0;
 	else begin
 		if (up8k & ~rd_n & ~mreq_n & ~cpu_addr[12] & ~cpu_addr[11]) romen <= 0;
 	end
@@ -400,7 +432,7 @@ end
 wire        romcs = romen | (up8k & ~cpu_addr[12]) /* synthesis keep */;
 wire        diskbootsel = FDC_MICROPOLIS & rfsh_n & ~mreq_n & (cpu_addr[15:10] == 6'b101111) & (cpu_addr[15:2] != 14'b10111110000000) & diskboot_loaded;
 wire        ramsel = cpu_addr < RAM_TOP_EXCLUSIVE;
-wire        pacsel = rfsh_n & ~mreq_n & cpu_addr[15:13] == 3'b110 & pac_loaded;
+wire        pacsel = rfsh_n & ~mreq_n & cpu_addr[15:13] == 3'b110 & pac_present;
 wire        ramen = rfsh_n & ~mreq_n & ramsel & ~romen & ~pacsel /* synthesis keep */;
 wire        ioen = ~iorq_n & &cpu_addr[7:2];
 wire        fdc_sel = ~iorq_n & ((FDC_DREAMDISK & (cpu_addr[7:2] == 6'b010001)) | // 44-47
@@ -1036,11 +1068,11 @@ always @(posedge CLK12) begin
 end
 
 assign      cpu_din = pcgsel ? charram_cpu_q :
-                      romcs ? (MON_ALT ? rom_alt_dout : rom_dout) :
+                      romcs ? (SNAP_ON & SNAP_MON ? snap_rom_dout : MON_ALT ? rom_alt_dout : rom_dout) :
                       diskbootsel ? diskboot_dout :
                       microsel ? micro_in :
                       ramen ? RAM_DOUT :
-                      pacsel ? pac_dout:
+                      pacsel ? (SNAP_ON ? snap_rom_dout : pac_dout) :
                       ((~cpu_cs1 | ~cpu_cs2) & ~cpu_db1e) ? vram_cpu_q :
                       (~cpu_cs3 & ~cpu_db1e) ? charrom_cpu_q :
                       (~cpu_cs4 & ~cpu_db1e) ? charram_cpu_q :
@@ -1060,7 +1092,7 @@ reg  [15:0] quick_clear_addr = 0;
 reg   [3:0] quick_patch_idx = 4'hF;
 wire        quick_patch_busy = quick_ready & ~quick_error & (quick_patch_idx < 4'd15);
 
-assign quick_mem_active = quick_dl | quick_clear_busy | quick_patch_busy;
+assign quick_mem_active = SNAP_HOLD | quick_dl | quick_clear_busy | quick_patch_busy;
 assign DL_CLEAR_BUSY = quick_clear_busy | quick_patch_busy;
 
 always @(posedge DL_CLK) begin : quickload
@@ -1248,6 +1280,17 @@ always @(posedge CLK12) begin
 		quick_run_sync <= 0;
 		quick_run_d <= 0;
 		cpu_dirset <= 0;
+		snap_rst <= 0;
+		SNAP_ON <= 0;
+	end else if (SNAP_HOLD) begin
+		snap_rst <= 1;
+		SNAP_ON <= 0;
+	end else if (snap_rst) begin
+		// the registers go in on the first clock out of reset, before the first fetch
+		snap_rst <= 0;
+		SNAP_ON <= 1;
+		cpu_dir <= SNAP_REGS;
+		cpu_dirset <= 1;
 	end else if (quick_run_sync & ~quick_run_d) begin
 		cpu_dir <= cpu_reg;
 		cpu_dir[79:64] <= quick_pc;
@@ -1255,12 +1298,12 @@ always @(posedge CLK12) begin
 	end
 end
 
-wire        quick_ram_wr = quick_mem_active & (|quick_wr) & (quick_addr < RAM_TOP_EXCLUSIVE);
+wire        quick_ram_wr = quick_mem_active & ld_wr & (ld_addr < RAM_TOP_EXCLUSIVE);
 
-assign      RAM_ADDR = quick_mem_active ? {1'b0, quick_addr} : {1'b0, cpu_addr[15:0]};
+assign      RAM_ADDR = quick_mem_active ? {1'b0, ld_addr} : {1'b0, cpu_addr[15:0]};
 assign      RAM_RD = quick_mem_active ? 1'b0 : (ramen & ~rd_n);
 assign      RAM_WR = quick_mem_active ? quick_ram_wr : ramen & ~wr_n;
-assign      RAM_DIN = quick_mem_active ? quick_data : fdc_ini_writeback ? fdc_ini_data : cpu_dout;
+assign      RAM_DIN = quick_mem_active ? ld_data : fdc_ini_writeback ? fdc_ini_data : cpu_dout;
 
 // Row 0 bit 4 is Shift: the PC layout forces it on or off while a translated key is held
 assign      kbd_in = kbd_out == 4'd0 ? {kbd_ovr == 2'd0 ? key_matrix[0][4] : ~kbd_ovr[0], key_matrix[0][3], key_matrix[0][2] & ~kbd_ctl, key_matrix[0][1:0]}
@@ -1383,6 +1426,8 @@ gen_uart_ay_31015 uart (
 always @(posedge CLK12) begin
 	if (RESET)
 		kbd_out <= 0;
+	else if (snap_rst)
+		motor_ctrl <= 0;            // not in a snapshot: stop a tape that was playing
 	else if (ioen & ~wr_n & cpu_addr[1:0] == 2'b10) {rs232_sel, baud_sel, motor_ctrl, kbd_out} <= cpu_dout;
 
 	if (RESET)

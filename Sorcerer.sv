@@ -59,7 +59,7 @@ localparam CONF_STR = {
 	"-;",
 	"F2,TA*WAV,Tape;",
 	"F3,ROMBIN,Load PAC;",
-	"F1,BIN,Load BIN;",
+	"F1,BINSNP,Load BIN/SNP;",
 	"H1S0,DSK,Disk A;",
 	"h1-;",
 	"H1S1,DSK,Disk B;",
@@ -102,7 +102,7 @@ localparam CONF_STR = {
 	"P5FC5,ROM,Monitor ROM;",
 	"H3P5FC4,DAT,DiskBoot ROM;",   // masks before the page: Main strips H/D, then P
 	"h3P5-;",
-	"I,Tape ready (rewound),Tape format not supported;",
+	"I,Tape ready (rewound),Tape format not supported,Snapshots need 48K memory,Not a Sorcerer snapshot;",
 
 	"v,15;",
 	"V,v",`BUILD_DATE
@@ -149,6 +149,9 @@ localparam  [5:0] IOCTL_TAPE     = 6'd2;
 localparam  [5:0] IOCTL_PAC      = 6'd3;
 localparam  [5:0] IOCTL_DISKBOOT = 6'd4;
 localparam  [5:0] IOCTL_MONITOR  = 6'd5;
+
+// Load BIN/SNP: .BIN is extension 0 of the row, .SNP 1
+wire        snap_dl = ioctl_download && ioctl_slot == IOCTL_QUICK && ioctl_index[6];
 
 wire [21:0] gamma_bus;
 wire forced_scandoubler;
@@ -326,7 +329,8 @@ always @(posedge clk_sys) begin
 
     if (ioctl_download && ioctl_slot == IOCTL_MONITOR) mon_custom <= 1;
 
-    if (ioctl_downlD & ~ioctl_download) begin
+    if (snap_bad) pac_reset_cnt <= 4'hF;
+    else if (ioctl_downlD & ~ioctl_download) begin
         // boot.rom (monitor, character ROM, decode PROM) starts the machine; Main sends a
         // remembered Monitor ROM (FC5) before it, so that load must not start it yet
         if (dl_boot0) rom_loaded <= 1;
@@ -682,6 +686,29 @@ ltc2308_tape ltc2308_tape
 	.adc_data(        )
 );
 
+// .SNP snapshots
+wire         snap_hold, snap_pac, snap_mon, snap_bad, snap_no_ram, snap_on;
+wire   [7:0] snap_we, snap_data;
+wire  [15:0] snap_addr;
+wire [211:0] snap_regs;
+sorc_snap sorc_snap
+(
+	.clk   (clk_sys              ),
+	.dl    (snap_dl              ),
+	.wr    (ioctl_wr             ),
+	.din   (ioctl_dout[7:0]      ),
+	.ram_ok(ram_top_exclusive >= 16'hC000),
+	.hold  (snap_hold            ),
+	.we    (snap_we              ),
+	.addr  (snap_addr            ),
+	.data  (snap_data            ),
+	.regs  (snap_regs            ),
+	.pac   (snap_pac             ),
+	.mon   (snap_mon             ),
+	.bad   (snap_bad             ),
+	.no_ram(snap_no_ram          )
+);
+
 sorcerer sorcerer (
 	.RESET(reset),
 	.CLK12(clk12),
@@ -710,7 +737,7 @@ sorcerer sorcerer (
 	.KEY_EXTENDED(key_extended),
 	.KEY_CODE(key_code),
 	.KBD_PC(!status[18]),
-	.BS_CTRLH(mon_custom || (fdc_dreamdisk && dd_mon_loaded)),
+	.BS_CTRLH(!snap_on && (mon_custom || (fdc_dreamdisk && dd_mon_loaded))),
 	.UPCASE(upcase),
 
 	.RAM_TOP_EXCLUSIVE(ram_top_exclusive),
@@ -733,10 +760,18 @@ sorcerer sorcerer (
 	.DL_ROM(ioctl_slot == IOCTL_MONITOR || (dl_boot0 && !(mon_custom && ioctl_addr[15:12] == 4'd0))),
 	.DL_MON_ALT(dl_boot1),
 	.MON_ALT(fdc_dreamdisk && dd_mon_loaded && !mon_custom),
-	.DL_QUICK(ioctl_slot == IOCTL_QUICK),
+	.DL_QUICK(ioctl_slot == IOCTL_QUICK && !ioctl_index[6]),
 	.DL_PAC(ioctl_slot == IOCTL_PAC),
 	.DL_DISKBOOT(ioctl_slot == IOCTL_DISKBOOT),
 	.DL_CLEAR_BUSY(quick_clear_busy),
+	.SNAP_HOLD(snap_hold),
+	.SNAP_WE(snap_we),
+	.SNAP_ADDR(snap_addr),
+	.SNAP_DATA(snap_data),
+	.SNAP_REGS(snap_regs),
+	.SNAP_PAC(snap_pac),
+	.SNAP_MON(snap_mon),
+	.SNAP_ON(snap_on),
 	.DISKBOOT_READY(diskboot_ready),
 	.TAPE_RX_ACTIVE(file_loaded),
 	.TAPE_RX_BIT(file_line),
@@ -950,7 +985,7 @@ wire        dd_mon = dd_mon_loaded || mon_custom;
 wire  [4:0] disk_hint = (disk_used || pac_loaded) ? 5'd0 :
                         fdc_micropolis ? (!diskboot_ready  ? 5'd26 : !disk_mounted[0] ? 5'd25 : 5'd24) :
                         fdc_dreamdisk  ? (!dd_mon ? 5'd28 : !disk_mounted[0] ? 5'd27 : 5'd0) : 5'd0;
-wire  [4:0] hint = tape_hint[4] ? tape_hint : disk_hint;
+wire  [4:0] hint = snap_on ? 5'd0 : tape_hint[4] ? tape_hint : disk_hint;   // a snapshot runs already
 
 // "Tape ready (rewound)" when an image is mounted, or "Tape format not supported" for a .TAPE
 // with no header in it, or a WAV the player cannot read; asked once the header had time
@@ -960,7 +995,11 @@ reg   [7:0] info = 0;
 reg  [20:0] info_wait = 0;
 always @(posedge clk_sys) begin
 	info_req <= 0;
-	if (tape_dl) info_wait <= 21'h1FFFFF;
+	if (snap_no_ram | snap_bad) begin
+		info <= snap_bad ? 8'd4 : 8'd3;
+		info_req <= 1;
+	end
+	else if (tape_dl) info_wait <= 21'h1FFFFF;
 	else if (info_wait != 0) begin
 		info_wait <= info_wait - 1'd1;
 		if (info_wait == 1) begin

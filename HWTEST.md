@@ -1,5 +1,32 @@
 # Hardware tests
 
+## 2026-12-29 (8), .SNP snapshots, MiSTer 14
+
+Core: `releases/Sorcerer_20261229.rbf` (md5 6dadf4594900c4d2d65ddcb708198fe7; it replaces the build
+of (7), which had the same date), seed 2: timing met (setup +0.685 ns on the HDMI clock, hold
++0.200 ns), 30% of the logic, 34% of the block RAM. Changes since (7): `Load BIN/SNP`
+(`rtl/sorc_snap.sv`). Screenshots `hwtest_20261229/snp_*`.
+
+| # | test | result |
+|---|---|---|
+| 1 | Snapshots killopede, galx, astro, chomp | OK: the games run on from where they were saved |
+| 2 | backgamm (another monitor version), maze, snake and starw (BASIC), then a key | OK: they answer the keyboard |
+| 3 | astro loaded six more times | OK, 6 of 6 |
+| 4 | killopede with the BASIC PAC in; the PAC loaded after a snapshot | OK: the game runs; BASIC starts, `PRINT 2+2` (`snp_over_pac/then_pac.png`) |
+| 5 | A snapshot cut to 40000 bytes | OK: the machine resets to the monitor (`snp_short.png`) |
+| 6 | Chomp as `.BIN` and as `.tape` (`LO`, `GO 0100`) | OK (`snp_bin/tape.png`) |
+| 7 | Micropolis `GO BC00`, `DIR`; DreamDisk boot, `DIR` | OK (`snp_mp/dd.png`) |
+
+From an MGL a snapshot is up 5 to 9 s after the core is asked for, up to 12 s with a PAC before it.
+
+Simulator (`snapchk:FILE.snp`): 21 snapshots, every register and all the memory the same as in the
+file when the CPU starts. All of them run on but JSorcerer's `first.snp`, a debug dump taken while
+the CPU ran through empty memory. Also: a file too short or too long, 32K (refused, memory
+untouched), 48K, a snapshot over a snapshot, a reset after one.
+
+Not checked on hardware: the two new messages (the OSD is not in Main's screenshots; the simulator
+shows the requests), and picking the file in the OSD by hand (the tests used MGL files).
+
 ## 2026-12-29 (7), Micropolis writes, MiSTer 14
 
 Core: `releases/Sorcerer_20261229.rbf` (md5 301637e74c38d0cb36c8ee3cee8ca43a), seed 1: timing met

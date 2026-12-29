@@ -29,7 +29,7 @@ Optional, for DreamDisk: `games/Sorcerer/boot1.rom`, the SCUAMON64 3.4 monitor (
 ```
 Tape                   .TAPE or .WAV
 Load PAC               ROM PAC image (.ROM, .BIN), resets
-Load BIN               MAME quickload (.BIN)
+Load BIN/SNP           MAME quickload (.BIN) or a snapshot (.SNP)
 Disk A ... Disk D      disk images (hidden when the FDC doesn't have that drive)
 Memory                 56K, 48K, 32K
 Machine >              FDC (None, Micropolis, DreamDisk), Tape speed (6x, Normal),
@@ -83,6 +83,17 @@ it stopped; `Rewind tape` or a new tape starts it over.
   whenever it hears a signal and no WAV is playing.
 
 `tools/sorc_tape.py` converts between WAV, `.TAPE` and MAME `.BIN`, and reports what is on a tape.
+
+## Snapshots
+
+`Load BIN/SNP` also takes `.SNP` files, the snapshots JSorcerer saves and MAME reads (65564 bytes:
+the CPU registers and the 64 KB of memory). The program carries on where it was saved, as soon as
+the file is in; the keyboard, tape and disks are the machine's own.
+
+A snapshot holds the ROMs too, and runs on them: its ROM PAC (BASIC, for a BASIC program) and its
+monitor, which can be another version than yours. **Apply and reset** goes back to your machine,
+with your PAC and monitor. Snapshots need Memory 56K or 48K. A file that is not a snapshot gives
+`Not a Sorcerer snapshot` and resets the machine. Snapshots can't be saved yet.
 
 ## Video
 

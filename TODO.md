@@ -13,7 +13,9 @@ State: `releases/Sorcerer_20261229.rbf`, branch `integrate`, on https://github.c
 ## Features
 - [x] Micropolis writes: command 80h, write protect, a head position per drive (HWTEST (7))
 - [ ] Micropolis drives C and D (the BIOS and FORMAT know four; the core has A and B), optional
-- [ ] `.SNP` snapshots (MAME z80bin)
+- [x] `.SNP` snapshots: load (HWTEST (8))
+- [ ] Save snapshots: MiSTer save states (`.ss` slots in DDR, hotkeys) with a converter to `.SNP`,
+      or overwrite a mounted `.SNP` file. The CPU has to stop between two instructions first
 - [ ] Digitrio disk controller (MAME `sorcererb`), optional
 
 ## Hardware checks: need someone at the machine
